@@ -58,6 +58,9 @@ The sidebar is grouped by workflow:
 
 ### CUDA allocator load failures
 
+If CUDA never registered, start with
+[Windows accelerator download troubleshooting](./ADMIN.md#troubleshoot-windows-accelerator-downloads).
+
 If loading a CUDA variant reports **CUDA could not initialize a GPU allocator**
 (`Failed to create allocator for CUDA: No requested allocator available`), Flint
 shows recovery guidance and keeps the original runtime detail in the app log.

@@ -3,6 +3,10 @@
   import { onMount, tick, untrack } from "svelte";
   import { isPoolEntryResident } from "$lib/pool-residency";
   import { providerRecheckStatus } from "$lib/provider-recheck-status";
+  import {
+    providerInstallIssueSummary,
+    withProviderInstallIssue,
+  } from "$lib/provider-install-diagnostics";
   import MessageRenderer from "$lib/MessageRenderer.svelte";
   import ConversationSidebar from "$lib/ConversationSidebar.svelte";
   import Icon from "$lib/Icon.svelte";
@@ -949,8 +953,11 @@
         throw new Error("Runtime changed while rechecking execution providers");
       }
       const outcome = providerRecheckStatus(readiness.registration, state.eps);
-      statusMessage = outcome.message;
-      if (outcome.failed) appendAppLog(statusMessage, "warn");
+      // The refreshed provider list above arrived after the registration reply, so
+      // the core's stderr for that attempt is already in the Diagnostic Log.
+      const installIssue = providerInstallIssueSummary(sidecarLogs, state.eps);
+      statusMessage = withProviderInstallIssue(outcome.message, installIssue.message);
+      if (outcome.failed || installIssue.message) appendAppLog(statusMessage, "warn");
     } catch (e: any) {
       statusMessage = `Provider recheck failed: ${e?.message || e}`;
       appendAppLog(statusMessage, "warn");
@@ -6157,11 +6164,15 @@ updateStateFromSdk();
         }
       }
       const restartGuidance = resolveAcceleratorRestartGuidance(readiness.registration);
+      const installIssue = providerInstallIssueSummary(sidecarLogs, state.eps).message;
       if (restartGuidance) {
-        statusMessage = restartGuidance;
+        statusMessage = withProviderInstallIssue(restartGuidance, installIssue);
         appendAppLog(statusMessage, "warn");
       } else if (readiness.registration?.success === false) {
-        statusMessage = readiness.registration.status || "Some accelerators could not be registered";
+        statusMessage = withProviderInstallIssue(
+          readiness.registration.status || "Some accelerators could not be registered",
+          installIssue,
+        );
         appendAppLog(statusMessage, "warn");
       } else {
         statusMessage =

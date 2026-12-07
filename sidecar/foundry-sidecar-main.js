@@ -5058,11 +5058,15 @@ rl.on('line', async (line) => {
           if (outcome.busy.length) {
             log('warn', `Left execution provider cache in place because a file is in use: ${outcome.busy.join(', ')}`);
           }
+          if (outcome.kept.length) {
+            log('info', `Kept runtime-verified execution provider cache: ${outcome.kept.join(', ')}`);
+          }
           return {
             ...(outcome.result ?? {}),
             attemptedProviderRebuilds: outcome.attempted,
             removedProviderCaches: outcome.removed,
             busyProviderCaches: outcome.busy,
+            keptProviderCaches: outcome.kept,
           };
         } : undefined;
         const result = await rerunAcceleratorRegistration(progress, rebuild);

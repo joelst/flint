@@ -256,8 +256,10 @@ landed after 2.1.0:
   does not add a second filter. Alias download stays on `getModel` /
   `getModelVariant`. Removing an incomplete or corrupted model cache must not delete a verified
   cache or a provider DLL that is still loaded. Recheck Providers still
-  rebuilds a broken CUDA or WebGPU cache and leaves a registered provider in
-  place.
+  rebuilds a broken legacy flat CUDA or WebGPU cache and leaves a registered
+  provider in place. It keeps a 2.4.x runtime-managed cache (`bundles/` or
+  `active`); the core verifies and reinstalls that cache itself, and deleting it
+  would destroy the only verified copy while a download is refused.
 - **2.2.1 Windows CUDA runtime.** The CUDA execution provider no longer
   bundles the CUDA toolkit or cuDNN runtime. Windows x64 needs a separate
   CUDA 12 and cuDNN 9 install. Before CUDA registration, the toolkit runtime

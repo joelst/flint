@@ -115,6 +115,35 @@ cache repair. If the catalog snapshot is unconfirmed, repair is deferred without
 removing provider caches. After a confirmed snapshot, provider repair can proceed,
 but Flint must restart before newly available variants enter the model catalog.
 
+### Troubleshoot Windows accelerator downloads
+
+When Foundry logged why CUDA or WebGPU did not register, Flint's status names
+it after startup or **Recheck Providers**. For example: `CUDAExecutionProvider
+download failed with HTTP 403 for cuda-ep-bins-win-x64-….zip`. The full Foundry
+lines from the same attempt are in **Diagnostics → Diagnostic Log**. A `403`
+means the provider bundle request was denied before the provider could load. If
+the status also says **Foundry stopped retrying** the provider, the runtime will
+not try that install again in this session: restart Flint before rechecking.
+Recheck keeps a runtime-managed provider cache (`bundles/` or `active` under
+`~/.flint/ep/<provider>-ep`) rather than deleting it. Check the artifact URL with your network
+administrator. If it still returns Azure `AuthorizationFailure`, report the
+SDK/core version, artifact URL, UTC timestamp, and Azure request reference
+(`x-azure-ref`, if present) to Foundry Local support. Use a CPU variant in the
+meantime. Deleting the cache or copying provider DLLs from an older runtime does
+not fix a denied download. Once the download is reachable, restart Flint (or
+recheck providers if Foundry has not stopped retrying), then restart again if
+needed to refresh the catalog.
+
+A Defender attack surface reduction (ASR) block is a separate diagnosis. In
+Event Viewer, open **Applications and Services Logs → Microsoft → Windows →
+Windows Defender → Operational** and check event **1121** for the same time and
+blocked file (`Path`). The
+[prevalence, age, or trusted list rule](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference#block-executable-files-from-running-unless-they-meet-a-prevalence-age-or-trusted-list-criterion)
+can block the temporary helper launched by an unsigned NSIS uninstaller. That
+is an uninstall block, not a CUDA registration block. Prefer official signed
+installers, and have your security administrator review any block on a verified
+release rather than disabling ASR.
+
 ## Uninstall leftovers
 
 Removing the app does not delete:

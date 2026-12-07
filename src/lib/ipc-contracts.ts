@@ -166,6 +166,8 @@ export interface EpDownloadResult {
   removedProviderCaches?: string[];
   /** Provider names left in place because a file in the cache was still loaded. */
   busyProviderCaches?: string[];
+  /** Provider names whose runtime-managed (hash-verified) cache was kept rather than deleted. */
+  keptProviderCaches?: string[];
 }
 
 /** The four turn wrappers Foundry substitutes `{Content}` into when building a prompt. */

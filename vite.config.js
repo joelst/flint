@@ -125,6 +125,7 @@ export default defineConfig(() => ({
         'src/lib/sidecar-stderr.ts',
         'src/lib/accelerator-readiness.ts',
         'src/lib/provider-recheck-status.ts',
+        'src/lib/provider-install-diagnostics.ts',
         'src/lib/status-message.ts',
         'sidecar/model-load-diagnostic.js',
         'sidecar/accelerator-merge.js',

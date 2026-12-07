@@ -110,6 +110,22 @@ describe('removeProviderCache', () => {
     }
   });
 
+  it('keeps a runtime-managed bundle cache that the core verifies itself', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-ep-'));
+    const bundleBin = path.join(root, 'cuda-ep', 'bundles', 'cuda-ep-win-x64-ort-1.31.0-genai-0.19.0-abc', 'bin');
+    fs.mkdirSync(bundleBin, { recursive: true });
+    writeDll(path.join(bundleBin, 'onnxruntime_providers_cuda.dll'), 'verified');
+    const webgpu = path.join(root, 'webgpu-ep');
+    fs.mkdirSync(webgpu);
+    fs.writeFileSync(path.join(webgpu, 'active'), 'webgpu-ep-0.2.1-win-x64-f8c2');
+
+    expect(await removeProviderCache(root, 'CUDAExecutionProvider')).toBe('managed');
+    expect(await removeProviderCache(root, 'WebGpuExecutionProvider')).toBe('managed');
+    expect(fs.existsSync(path.join(bundleBin, 'onnxruntime_providers_cuda.dll'))).toBe(true);
+    expect(fs.existsSync(path.join(webgpu, 'active'))).toBe(true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   // Windows is where a loaded DLL blocks the delete. A file held open with no
   // sharing blocks the directory rename the same way, so the whole cache must
   // stay, not lose its unlocked siblings.
@@ -380,6 +396,32 @@ describe('rebuildBrokenExecutionProviders', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('keeps a verified bundle cache when registration fails, so a refused download cannot destroy it', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-ep-'));
+    const cuda = path.join(root, 'cuda-ep');
+    const dll = path.join(cuda, 'bundles', 'cuda-ep-win-x64-ort-1.31.0-genai-0.19.0-abc', 'bin', 'onnxruntime_providers_cuda.dll');
+    fs.mkdirSync(path.dirname(dll), { recursive: true });
+    writeDll(dll, 'verified');
+    fs.writeFileSync(path.join(cuda, 'active'), 'cuda-ep-win-x64-ort-1.31.0-genai-0.19.0-abc');
+    const calls = [];
+    const outcome = await rebuildBrokenExecutionProviders({
+      epRoot: root,
+      discover: () => [{ name: 'CUDAExecutionProvider', isRegistered: false }],
+      removeCache: (name) => removeProviderCache(root, name),
+      downloadAndRegister: async (names) => {
+        calls.push(names);
+        return { success: false, failedEps: names, status: 'download failed' };
+      },
+    });
+    expect(calls).toEqual([['CUDAExecutionProvider'], ['CUDAExecutionProvider']]);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.kept).toEqual(['CUDAExecutionProvider']);
+    expect(outcome.result?.success).toBe(false);
+    expect(outcome.result?.failedEps).toEqual(['CUDAExecutionProvider']);
+    expect(fs.existsSync(dll)).toBe(true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it('registers each broken provider by itself so one failure does not drop the other', async () => {
     const calls = [];
     const registered = new Set(['WebGpuExecutionProvider']);
@@ -474,5 +516,16 @@ describe('Recheck Providers button', () => {
     expect(page).toContain('<button onclick={() => ensureHardwareAccel({ forceRerun: true })} disabled={!state.ready || providerRecheckBusy}>');
     expect(page).toContain('{ rebuildBroken: true }');
     expect(page).toContain('Runtime changed while rechecking execution providers');
+  });
+
+  // +page.svelte is @ts-nocheck, so a dropped call site would not fail the build.
+  it('explains a refused provider download after recheck and startup registration', () => {
+    const recheck = page.slice(page.indexOf('async function recheckProviders'), page.indexOf('async function setAccelerationPreference'));
+    expect(recheck).toContain('providerInstallIssueSummary(sidecarLogs, state.eps)');
+    expect(recheck).toContain('withProviderInstallIssue(outcome.message, installIssue.message)');
+    const startup = page.slice(page.indexOf('async function ensureHardwareAccel'));
+    expect(startup.slice(0, startup.indexOf('return readiness;'))).toContain(
+      'providerInstallIssueSummary(sidecarLogs, state.eps).message',
+    );
   });
 });

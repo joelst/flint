@@ -15,6 +15,12 @@
 // that slug is registered. Deleting the directory, or Foundry omitting the
 // provider after that delete, is not success. Each native call names one
 // provider, because 2.0.1 fails the whole call when one provider fails.
+//
+// Core 2.4.x manages its own cache: `<slug>-ep/bundles/<bundle>/bin` plus an
+// `active` marker. Before activation it hash-verifies each bundle, and it
+// reinstalls a bundle that fails verification. Deleting such a cache gains
+// nothing when the download host works. When the download is refused, the
+// delete destroys the only verified copy, so a runtime-managed cache is kept.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -91,9 +97,19 @@ async function sweepAbandonedRemovals (dir) {
 }
 
 /**
+ * True when the cache directory uses the runtime-managed bundle layout
+ * (`bundles/` or the `active` marker), which the core verifies itself.
+ * @param {string} dir
+ */
+export function isRuntimeManagedProviderCache (dir) {
+  return fs.existsSync(path.join(dir, 'bundles')) || fs.existsSync(path.join(dir, 'active'));
+}
+
+/**
  * Delete one provider cache.
  * Returns true when the directory was removed, false when it was already
- * gone, and 'busy' when Windows still has a file in it loaded.
+ * gone, 'busy' when Windows still has a file in it loaded, and 'managed' when
+ * the runtime owns verification of this cache, which is then left in place.
  * A loaded DLL cannot be replaced in this process, so the caller must leave
  * that provider out of the registration batch.
  *
@@ -105,13 +121,14 @@ async function sweepAbandonedRemovals (dir) {
  * an interrupted delete is swept on the next call.
  * @param {string} epRoot
  * @param {unknown} epName
- * @returns {Promise<true|false|'busy'>}
+ * @returns {Promise<true|false|'busy'|'managed'>}
  */
 export async function removeProviderCache (epRoot, epName) {
   const dir = providerCacheDirectory(epRoot, epName);
   if (!dir) return false;
   await sweepAbandonedRemovals(dir);
   if (!fs.existsSync(dir)) return false;
+  if (isRuntimeManagedProviderCache(dir)) return 'managed';
   const aside = `${dir}.removing-${process.pid.toString(36)}-${Date.now().toString(36)}`;
   try {
     await fs.promises.rename(dir, aside);
@@ -268,7 +285,7 @@ async function registerProviders (deps, names) {
  * @param {{
  *   discover: () => Array<{ name?: string, isRegistered?: boolean }>|null|undefined,
  *   downloadAndRegister: (names: string[], onProgress?: (name: string, pct: number) => void) => Promise<{ success?: boolean, failedEps?: string[], status?: string }|null|undefined>,
- *   removeCache: (name: string) => true|false|'busy'|Promise<true|false|'busy'>,
+ *   removeCache: (name: string) => true|false|'busy'|'managed'|Promise<true|false|'busy'|'managed'>,
  *   onProgress?: (name: string, pct: number) => void,
  *   epRoot?: string|null,
  * }} deps
@@ -277,6 +294,7 @@ export async function rebuildBrokenExecutionProviders (deps) {
   const removed = [];
   const attempted = [];
   const busy = [];
+  const kept = [];
   const registeredNames = (discovered) => (discovered ?? [])
     .filter((ep) => ep?.isRegistered && ep.name)
     .map((ep) => ep.name);
@@ -291,6 +309,11 @@ export async function rebuildBrokenExecutionProviders (deps) {
     if (outcome === 'busy') {
       if (!busy.includes(name)) busy.push(name);
       return 'busy';
+    }
+    if (outcome === 'managed') {
+      // Registration still runs: the runtime re-verifies this cache itself.
+      if (!kept.includes(name)) kept.push(name);
+      return 'kept';
     }
     if (outcome) {
       if (!removed.includes(name)) removed.push(name);
@@ -322,6 +345,7 @@ export async function rebuildBrokenExecutionProviders (deps) {
       removed,
       attempted,
       busy,
+      kept,
       result: {
         success: true,
         failedEps: [],
@@ -345,6 +369,7 @@ export async function rebuildBrokenExecutionProviders (deps) {
     removed,
     attempted,
     busy,
+    kept,
     result: {
       success: stillBroken.length === 0,
       failedEps: stillBroken,
