@@ -91,6 +91,10 @@ Without `--version`, the verifier checks the tracked `package.json` version.
 Pass `--packaged-root <release-dir>` to `scripts/byom-gateway-live.mjs` to
 exercise the staged `node.exe`, sidecar, and SDK with an isolated model cache.
 This tests staged resources, not the installed GUI or an installer signature.
+Windows installers can consume source resources directly without refreshing
+loose resource folders beside the executable. Refresh any manually staged
+folders before qualification: bundle verification and native probes reject
+sidecar runtime bytes that differ from the current checkout.
 
 ### Repeatable Windows runtime qualification
 

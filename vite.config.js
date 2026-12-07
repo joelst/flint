@@ -174,6 +174,7 @@ export default defineConfig(() => ({
         'src/lib/shared-host.ts',
         'sidecar/local-model-registration.js',
         'src/lib/foundry-about.ts',
+        'scripts/sidecar-resource-validation.cjs',
         'sidecar/health-ring.js',
         'sidecar/cache-inventory.js',
         'scripts/release-metadata.cjs',

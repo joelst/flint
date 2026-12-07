@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { DEFAULT_MAX_BUFFERED_BODY } from '../sidecar/gateway-http.js';
 import { disconnectStream, runOpenAiLive } from './openai-live.mjs';
 import { evaluateRetrieval } from './retrieval-quality.mjs';
+import { validateSidecarResources } from './sidecar-resource-validation.cjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ALIAS = 'flint-byom-live';
@@ -441,6 +442,10 @@ async function run(modelPath, {
       if (!fs.statSync(path.join(packagedRoot, resource), { throwIfNoEntry: false })?.isFile()) {
         throw new Error(`Packaged runtime is missing ${resource}.`);
       }
+    }
+    const validation = validateSidecarResources(path.join(repoRoot, 'sidecar'), path.join(packagedRoot, 'sidecar'));
+    if (validation.invalid.length > 0) {
+      throw new Error(`Packaged sidecar does not match current source: ${validation.invalid.map(file => `${file.relativePath} (${file.reason})`).join(', ')}.`);
     }
   }
   if (flintIsRunning()) {

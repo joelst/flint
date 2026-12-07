@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const { validateKoffiNative } = require('./stage-koffi-native.cjs');
 const { isStrictSemver } = require('./release-metadata.cjs');
+const { validateSidecarResources } = require('./sidecar-resource-validation.cjs');
 const {
   describeInvalidNativeFile,
   platformKeyForTriple,
@@ -186,6 +187,17 @@ if (fs.existsSync(releaseDir)) {
       } else {
         ok(`bundled resources include sidecar/${file}`);
       }
+    }
+    try {
+      const validation = validateSidecarResources(path.join(root, 'sidecar'), path.join(resourceDir, 'sidecar'));
+      for (const file of validation.invalid) {
+        bad(`bundled sidecar/${file.relativePath} is ${file.reason}; refresh staged resources before qualification`);
+      }
+      if (validation.invalid.length === 0) {
+        ok(`bundled sidecar matches current runtime source (${validation.files.length} files)`);
+      }
+    } catch (error) {
+      bad(`bundled sidecar validation failed: ${error.message}`);
     }
     if (!fs.existsSync(stagedSdk)) {
       bad(
