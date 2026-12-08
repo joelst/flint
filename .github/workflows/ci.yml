@@ -13,12 +13,12 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.1.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -27,7 +27,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -54,7 +54,7 @@ jobs:
             patchelf
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -70,7 +70,7 @@ jobs:
 
       # Tauri externalBin (binaries/node) is required even for cargo check.
       - name: Cache bundled Node binary
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: |
             src-tauri/binaries
@@ -144,18 +144,18 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.1.0
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -180,12 +180,12 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.1.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -203,7 +203,7 @@ jobs:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -218,7 +218,7 @@ jobs:
         run: node scripts/hydrate-foundry-native.cjs --save
 
       - name: Cache bundled Node binary
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: |
             src-tauri/binaries
@@ -259,7 +259,7 @@ jobs:
         run: npm run smoke:gui:windows
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.os }}-debug
           path: |
