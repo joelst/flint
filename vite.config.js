@@ -1,12 +1,28 @@
 import { defineConfig } from "vite";
+import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from '@testing-library/svelte/vite';
 
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [sveltekit(), svelteTesting({ autoCleanup: false })],
+  plugins: [
+    // Tauri has no Node.js server for SSR, so adapter-static with an index.html
+    // fallback runs the app as an SPA.
+    // See https://svelte.dev/docs/kit/single-page-apps and
+    // https://v2.tauri.app/start/frontend/sveltekit/
+    sveltekit({
+      preprocess: vitePreprocess(),
+      // SvelteKit 3 replaced the built-in `$lib` with `#lib`; keep the existing imports.
+      alias: { $lib: 'src/lib' },
+      adapter: adapter({
+        fallback: "index.html",
+      }),
+    }),
+    svelteTesting({ autoCleanup: false }),
+  ],
 
   // Externalize the Foundry SDK to avoid browser/Node builtin issues during build.
   // Real usage should move to Tauri commands or sidecar for production.
