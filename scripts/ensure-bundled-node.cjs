@@ -10,7 +10,7 @@
 //   node scripts/ensure-bundled-node.cjs --force
 //
 // Env:
-//   NODE_BUNDLE_VERSION=22.18.0
+//   NODE_BUNDLE_VERSION=22.23.5
 //   NODE_BUNDLE_DOWNLOAD_TIMEOUT_MS=120000  (per request; default 120s)
 //   TAURI_ENV_TARGET_TRIPLE when set by `tauri build --target …`
 //
@@ -34,7 +34,7 @@ const binariesDir = path.join(root, 'src-tauri', 'binaries');
 const stagingRoot = path.join(root, 'runtime', 'node-staging');
 
 /** Pinned Node 22 LTS line for the spike (override with NODE_BUNDLE_VERSION). */
-const DEFAULT_NODE_VERSION = process.env.NODE_BUNDLE_VERSION || '22.18.0';
+const DEFAULT_NODE_VERSION = process.env.NODE_BUNDLE_VERSION || '22.23.5';
 
 /** Per HTTPS request timeout (ms). Large archives need headroom on slow links. */
 const DOWNLOAD_TIMEOUT_MS = Math.max(

@@ -110,7 +110,7 @@ jobs:
           path: |
             src-tauri/binaries
             runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-v22.18.0-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
+          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-v22.23.5-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
 
       # Tauri externalBin must exist before build; also stage target triple for cross builds.
       - name: Stage bundled Node (externalBin)
