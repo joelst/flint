@@ -260,15 +260,24 @@ function verifyArchiveSha256(archivePath, fileName, sumsText) {
 
 function extractZipWindows(zipPath, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
+  // Under a pwsh parent (GitHub's Windows `run:` shell), PSModulePath lists the
+  // PowerShell 7 modules first. Windows PowerShell then loads the PS7 Archive
+  // module, whose Expand-Archive fails on .NET Framework with a non-terminating
+  // error, so the exit code stays 0 and nothing is extracted. Let Windows
+  // PowerShell rebuild its own module path, and make any error fatal.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'psmodulepath') delete env[key];
+  }
   execFileSync(
     'powershell.exe',
     [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+      `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
     ],
-    { stdio: 'inherit' },
+    { stdio: 'inherit', env },
   );
 }
 
