@@ -440,6 +440,27 @@ describe('registerDiscoveredExecutionProviders', () => {
     expect(result.failedEps).toEqual(['CUDAExecutionProvider']);
     expect(result.status).toContain('CUDA 12 runtime directory was not found');
   });
+
+  it('publishes a discovered CUDA row as unregistered when preparation failed', async () => {
+    const gate = createCatalogRegistrationGate(
+      vi.fn(async () => ({
+        success: false,
+        registeredEps: ['CPUExecutionProvider'],
+        failedEps: ['CUDAExecutionProvider'],
+      })),
+      vi.fn(async () => []),
+    );
+    await gate.ensure();
+    await expect(gate.readProviders(() => [
+      { name: 'CPUExecutionProvider', isRegistered: true },
+      { name: 'CUDAExecutionProvider', isRegistered: true },
+      'WebGpuExecutionProvider',
+    ])).resolves.toEqual([
+      { name: 'CPUExecutionProvider', isRegistered: true },
+      { name: 'CUDAExecutionProvider', isRegistered: false },
+      'WebGpuExecutionProvider',
+    ]);
+  });
 });
 
 describe('native service startup', () => {
@@ -485,6 +506,16 @@ describe('native service startup', () => {
     expect(rerun).toBeGreaterThan(setup);
     expect(getEps).toBeGreaterThan(-1);
     expect(providerRead).toBeGreaterThan(getEps);
+    const rebuildCall = source.indexOf('rebuildBrokenExecutionProviders({', setup);
+    const rebuildPrepare = source.indexOf('prepareCudaRuntime: prepareCudaRuntimeForSidecar', rebuildCall);
+    expect(rebuildPrepare).toBeGreaterThan(rebuildCall);
+    const importCmd = source.indexOf("} else if (cmd === 'importModelFolder') {");
+    const linkCmd = source.indexOf("} else if (cmd === 'linkModelFolder') {", importCmd);
+    const importBody = source.slice(importCmd, linkCmd);
+    expect(importBody.indexOf('rejectPublicAliasCollision')).toBeLessThan(importBody.indexOf('importModelFolder(payload)'));
+    const templateCmd = source.indexOf("} else if (cmd === 'getModelTemplate') {", linkCmd);
+    const linkBody = source.slice(linkCmd, templateCmd);
+    expect(linkBody.indexOf('rejectPublicAliasCollision')).toBeLessThan(linkBody.indexOf('linkModelFolder(payload)'));
     const evictionSweep = source.indexOf('async function runEvictionSweepLocked');
     const evictionSweepEnd = source.indexOf('async function admitModel', evictionSweep);
     const sweepFlow = source.slice(evictionSweep, evictionSweepEnd);

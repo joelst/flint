@@ -103,7 +103,10 @@ export function localModelTask (options) {
   if (looksLikeSpeech(blob) || /automatic-speech-recognition/i.test(blob)) {
     return LOCAL_MODEL_TASK.speech;
   }
-  if (/\b(?:vl|vision)\b|vision-language|multimodal/i.test(blob)) {
+  // Underscore is a word character, so qwen2_vl and qwen3_vl never reach a
+  // `vl` boundary unless the separators are normalized first.
+  const separated = blob.replace(/_/g, ' ');
+  if (/\b(?:vl|vision)\b|vision-language|multimodal/i.test(separated)) {
     return LOCAL_MODEL_TASK.vision;
   }
   if (isCodingRegistration(options)) return LOCAL_MODEL_TASK.coding;

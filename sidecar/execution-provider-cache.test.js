@@ -185,6 +185,55 @@ describe('rebuildBrokenExecutionProviders', () => {
     expect(outcome.removed).toEqual(['CUDAExecutionProvider']);
   });
 
+  it('reports an already-registered CUDA provider unusable when runtime preparation fails', async () => {
+    const outcome = await rebuildBrokenExecutionProviders({
+      discover: () => [
+        { name: 'CUDAExecutionProvider', isRegistered: true },
+        { name: 'CPUExecutionProvider', isRegistered: true },
+      ],
+      removeCache: () => {
+        throw new Error('cache must stay in place');
+      },
+      downloadAndRegister: async () => {
+        throw new Error('download must not run');
+      },
+      prepareCudaRuntime: async () => ({ ok: false, reason: 'CUDA 12 runtime directory was not found' }),
+    });
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.attempted).toEqual([]);
+    expect(outcome.result).toMatchObject({
+      success: false,
+      registeredEps: ['CPUExecutionProvider'],
+      failedEps: ['CUDAExecutionProvider'],
+    });
+    expect(outcome.result.status).toContain('CUDA 12 runtime directory was not found');
+  });
+
+  it('does not rebuild CUDA when preparation fails before registration', async () => {
+    const calls = [];
+    const outcome = await rebuildBrokenExecutionProviders({
+      discover: () => [
+        { name: 'CUDAExecutionProvider', isRegistered: false },
+        { name: 'WebGpuExecutionProvider', isRegistered: true },
+      ],
+      removeCache: () => {
+        throw new Error('CUDA cache must stay in place');
+      },
+      downloadAndRegister: async (names) => {
+        calls.push(names);
+        return { success: true, failedEps: [], registeredEps: names };
+      },
+      prepareCudaRuntime: async () => {
+        throw new Error('DLL directory unavailable');
+      },
+    });
+    expect(calls).toEqual([]);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.result.failedEps).toEqual(['CUDAExecutionProvider']);
+    expect(outcome.result.registeredEps).toEqual(['WebGpuExecutionProvider']);
+    expect(outcome.result.status).toContain('DLL directory unavailable');
+  });
+
   it('removes a provider that 1.2.4 reports in failedEps and tries that provider again', async () => {
     const calls = [];
     let present = true;

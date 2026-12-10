@@ -144,8 +144,9 @@ export function indexableLocalModel (model) {
 
 /**
  * Append local-catalog registrations the public snapshot does not already name.
- * A public row with no task and no variants is replaced by the registration
- * that carries the session task.
+ * A public row with a task or any variants keeps the alias. A public row with
+ * neither is replaced by the registration that carries the session task.
+ * Distinct local ids that share an alias are all kept.
  *
  * @param {CatalogEntry[] | null | undefined} publicModels
  * @param {CatalogEntry[] | null | undefined} localModels
@@ -153,8 +154,13 @@ export function indexableLocalModel (model) {
 export function mergeLocalRegistrations (publicModels, localModels) {
   const merged = [];
   const aliasAt = new Map();
+  const publicAliasOwner = new Set();
   for (const model of Array.isArray(publicModels) ? publicModels : []) {
-    aliasAt.set(cleanAlias(model), merged.length);
+    const alias = cleanAlias(model);
+    aliasAt.set(alias, merged.length);
+    if (alias && (cleanTask(model) || variantCount(model) > 0)) {
+      publicAliasOwner.add(alias);
+    }
     merged.push(model);
   }
   const seenIds = new Set(merged.map(cleanId).filter(Boolean));
@@ -165,8 +171,16 @@ export function mergeLocalRegistrations (publicModels, localModels) {
     if (alias && aliasAt.has(alias)) {
       const at = aliasAt.get(alias);
       const existing = merged[at];
+      if (publicAliasOwner.has(alias)) continue;
       if (!cleanTask(existing) && variantCount(existing) === 0 && cleanTask(model)) {
         merged[at] = indexable;
+        if (id) seenIds.add(id);
+        continue;
+      }
+      const existingId = cleanId(existing);
+      if (id && existingId && id !== existingId && !seenIds.has(id)) {
+        merged.push(indexable);
+        seenIds.add(id);
       }
       continue;
     }
@@ -176,6 +190,34 @@ export function mergeLocalRegistrations (publicModels, localModels) {
     if (id) seenIds.add(id);
   }
   return merged;
+}
+
+/**
+ * A public catalog alias that already has variants. Importing that name would
+ * succeed and then disappear from the model list. Uncached variants still count.
+ *
+ * @param {CatalogEntry[] | null | undefined} models
+ * @param {string} alias
+ * @returns {string | null} the catalog's own spelling, or null when the name is free
+ */
+export function publicCatalogAliasCollision (models, alias) {
+  const wanted = String(alias || '').trim().toLowerCase();
+  if (!wanted || !Array.isArray(models)) return null;
+  for (const model of models) {
+    let modelAlias = '';
+    try {
+      modelAlias = typeof model?.alias === 'string' ? model.alias.trim() : '';
+    } catch {
+      continue;
+    }
+    if (!modelAlias || modelAlias.toLowerCase() !== wanted) continue;
+    try {
+      if (Array.isArray(model?.variants) && model.variants.length > 0) return modelAlias;
+    } catch {
+      // An unreadable variant list is not proof of a collision.
+    }
+  }
+  return null;
 }
 
 /**

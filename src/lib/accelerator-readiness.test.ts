@@ -118,6 +118,27 @@ describe('evaluateStartupPreload', () => {
     ).allowed).toBe(true);
   });
 
+  it('does not treat CUDA as ready when discovery still lists it registered after preparation failed', () => {
+    const readiness = {
+      generation: 1,
+      registration: {
+        success: false,
+        registeredEps: ['CUDAExecutionProvider', 'CPUExecutionProvider'],
+        failedEps: ['CUDAExecutionProvider'],
+      },
+      providers: [
+        { name: 'CPUExecutionProvider', isRegistered: true },
+        { name: 'CUDAExecutionProvider', isRegistered: true },
+      ],
+    };
+    expect(evaluateStartupPreload(model, 'example-cuda-gpu:1', readiness)).toEqual({
+      allowed: false,
+      requiredProvider: 'CUDA',
+      reason: 'example requires CUDA, which is not registered',
+    });
+    expect(evaluateStartupPreload(model, 'example-generic-cpu:1', readiness).allowed).toBe(true);
+  });
+
   it('blocks an explicit variant whose provider failed registration', () => {
     expect(evaluateStartupPreload(
       model,

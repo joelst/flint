@@ -249,6 +249,45 @@ function stillUnregistered (candidates, discovered) {
   return [...bySlug.values()];
 }
 
+function isCudaProviderName (name) {
+  const normalized = String(name || '').toLowerCase();
+  return normalized.includes('cuda') && !normalized.includes('tensor');
+}
+
+async function cudaPreparationFailure (deps, discovered) {
+  const names = (discovered ?? []).map((provider) => provider?.name).filter(Boolean);
+  const cudaNames = names.filter(isCudaProviderName);
+  if (cudaNames.length === 0 || typeof deps.prepareCudaRuntime !== 'function') {
+    return { reason: null, names: cudaNames };
+  }
+  try {
+    const prepared = await deps.prepareCudaRuntime();
+    if (prepared && prepared.ok === false) {
+      return {
+        reason: prepared.reason || 'CUDA runtime directory is unavailable',
+        names: cudaNames,
+      };
+    }
+    return { reason: null, names: cudaNames };
+  } catch (error) {
+    return { reason: error?.message || String(error), names: cudaNames };
+  }
+}
+
+function applyCudaPreparationFailure (result, preparation) {
+  if (!preparation?.reason) return result;
+  const cudaNames = preparation.names.length ? preparation.names : ['CUDAExecutionProvider'];
+  const blocked = new Set(cudaNames.map((name) => name.toLowerCase()));
+  const failedEps = [...new Set([...(result.failedEps || []), ...cudaNames])];
+  return {
+    ...result,
+    success: false,
+    failedEps,
+    registeredEps: (result.registeredEps || []).filter((name) => !blocked.has(String(name).toLowerCase())),
+    status: cudaNames.map((name) => `${name} (${preparation.reason})`).join('; '),
+  };
+}
+
 /**
  * @param {{
  *   downloadAndRegister: (names: string[], onProgress?: (name: string, pct: number) => void) => Promise<{ success?: boolean, failedEps?: string[], status?: string }|null|undefined>,
@@ -288,6 +327,7 @@ async function registerProviders (deps, names) {
  *   removeCache: (name: string) => true|false|'busy'|'managed'|Promise<true|false|'busy'|'managed'>,
  *   onProgress?: (name: string, pct: number) => void,
  *   epRoot?: string|null,
+ *   prepareCudaRuntime?: () => Promise<{ ok?: boolean, reason?: string } | null | undefined>,
  * }} deps
  */
 export async function rebuildBrokenExecutionProviders (deps) {
@@ -327,9 +367,18 @@ export async function rebuildBrokenExecutionProviders (deps) {
     }
   };
   let sdkResult = { success: true, failedEps: [], status: '' };
+  const initial = deps.discover() ?? [];
+  const preparation = await cudaPreparationFailure(deps, initial);
   const registerEach = async (names) => {
     for (const name of names) {
       if (busy.includes(name)) continue;
+      // DLL-directory setup is a prerequisite, not a cache rebuild. Removing
+      // the CUDA cache here would discard the only copy when the download is
+      // unnecessary or still unreachable.
+      if (preparation.reason && isCudaProviderName(name)) {
+        rememberAttempt([name]);
+        continue;
+      }
       const outcome = await classify(name);
       if (outcome === 'busy') continue;
       const result = await registerProviders(deps, [name]);
@@ -338,7 +387,6 @@ export async function rebuildBrokenExecutionProviders (deps) {
     }
   };
 
-  const initial = deps.discover() ?? [];
   const broken = brokenProviderNames(initial, deps.epRoot);
   if (broken.length === 0) {
     return {
@@ -346,12 +394,12 @@ export async function rebuildBrokenExecutionProviders (deps) {
       attempted,
       busy,
       kept,
-      result: {
+      result: applyCudaPreparationFailure({
         success: true,
         failedEps: [],
         registeredEps: registeredNames(initial),
         status: 'No broken providers',
-      },
+      }, preparation),
     };
   }
 
@@ -370,13 +418,13 @@ export async function rebuildBrokenExecutionProviders (deps) {
     attempted,
     busy,
     kept,
-    result: {
+    result: applyCudaPreparationFailure({
       success: stillBroken.length === 0,
       failedEps: stillBroken,
       registeredEps: registeredNames(final),
       status: stillBroken.length
         ? (sdkResult?.status || 'Provider still not registered')
         : 'Providers rebuilt',
-    },
+    }, preparation),
   };
 }

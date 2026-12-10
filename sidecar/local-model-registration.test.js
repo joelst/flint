@@ -492,6 +492,27 @@ describe('ownedLocalRegistrationTargets', () => {
     });
     expect(ownedLocalRegistrationTargets(fileRoot)).toEqual([]);
   });
+
+  it('reuses the task stored at import when the alias no longer says embeddings', () => {
+    const root = tempDir();
+    const versionDir = path.join(root, 'Imported', 'vectors-1', 'v1');
+    fs.mkdirSync(versionDir, { recursive: true });
+    fs.writeFileSync(path.join(root, 'Imported', 'vectors-1', OWNERSHIP_MARKER), JSON.stringify({
+      name: 'vectors',
+      version: 1,
+      task: 'embeddings',
+    }));
+    fs.writeFileSync(path.join(versionDir, 'genai_config.json'), JSON.stringify({
+      model: { type: 'qwen3', context_length: 32768 },
+    }));
+
+    expect(ownedLocalRegistrationTargets(root)).toEqual([{
+      modelPath: versionDir,
+      modelId: 'vectors:1',
+      task: 'embeddings',
+      contextLength: 32768,
+    }]);
+  });
 });
 
 describe('linkedLocalRegistrationTargets', () => {

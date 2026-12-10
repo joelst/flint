@@ -190,6 +190,10 @@ describe('localModelTask', () => {
     expect(localModelTask({ task: 'coding', dirName: 'whisper-tiny' })).toBe('automatic-speech-recognition');
     expect(localModelTask({ task: 'embeddings', architecture: 'coding' })).toBe('embeddings');
     expect(localModelTask({ architecture: 'qwen2-vl', task: 'coding' })).toBe('vision-language-chat');
+    expect(localModelTask({ architecture: 'qwen2_vl' })).toBe('vision-language-chat');
+    expect(localModelTask({ architecture: 'qwen2_5_vl', dirName: 'vectors' })).toBe('vision-language-chat');
+    expect(localModelTask({ architecture: 'qwen3_vl', task: 'coding' })).toBe('vision-language-chat');
+    expect(localModelTask({ architecture: 'qwen2_5', dirName: 'vectors' })).toBe('chat-completion');
   });
 });
 

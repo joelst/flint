@@ -393,14 +393,20 @@ export function ownedLocalRegistrationTargets(cacheRoot) {
       const contextLength = typeof declared === 'number' && Number.isSafeInteger(declared) && declared > 0
         ? declared
         : null;
+      const storedTask = typeof marker?.task === 'string' ? marker.task.trim() : '';
       targets.push({
         modelPath,
         modelId: `${name}:${version}`,
-        task: localModelTask({
-          architecture: typeof genai?.model?.type === 'string' ? genai.model.type : null,
-          dirName: name,
-          task: null,
-        }),
+        // A custom alias such as "vectors" no longer contains the source
+        // folder's embedding or vision marker. The task written at import is
+        // the one recovery must reuse.
+        task: storedTask
+          ? localModelTask({ task: storedTask })
+          : localModelTask({
+            architecture: typeof genai?.model?.type === 'string' ? genai.model.type : null,
+            dirName: name,
+            task: null,
+          }),
         contextLength,
       });
     }

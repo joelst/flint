@@ -40,6 +40,7 @@ import {
   isLocalCatalogEntry,
   localRegistrationInfo,
   mergeLocalRegistrations,
+  publicCatalogAliasCollision,
   normalizeCachedModels,
   normalizeCatalogModels,
   resolveModelId,
@@ -2109,7 +2110,7 @@ async function registerImportedLocalModel(imported) {
   return registerOneLocalModel({
     modelPath: path.join(imported.path, `v${imported.version}`),
     modelId: `${imported.name}:${imported.version}`,
-    task: localModelTask({
+    task: imported.registrationTask || localModelTask({
       architecture: imported.architecture,
       dirName: imported.name,
       task: imported.detectedTask,
@@ -2163,6 +2164,11 @@ function importModelFolder(payload) {
 
   const name = sanitizeModelName(payload.name);
   if (!name) throw new Error('Model name is empty after sanitizing.');
+  const registrationTask = localModelTask({
+    architecture: inspection.detected.architecture,
+    dirName: name,
+    task: inspection.detected.task,
+  });
   const version = Number.isInteger(payload.version) && payload.version > 0 ? payload.version : 1;
   const publisher = sanitizeModelName(payload.publisher || 'Imported') || 'Imported';
 
@@ -2214,6 +2220,7 @@ function importModelFolder(payload) {
         name,
         version,
         templateSource,
+        task: registrationTask,
       }, null, 2)}\n`,
       'utf8',
     );
@@ -2234,7 +2241,21 @@ function importModelFolder(payload) {
     architecture: inspection.detected.architecture,
     contextLength: inspection.detected.contextLength,
     detectedTask: inspection.detected.task,
+    registrationTask,
   };
+}
+
+async function rejectPublicAliasCollision(name) {
+  const requested = sanitizeModelName(name);
+  if (!requested) return;
+  const models = typeof manager?.catalog?.getModels === 'function'
+    ? await manager.catalog.getModels()
+    : [];
+  if (publicCatalogAliasCollision(models, requested)) {
+    throw new Error(
+      `"${requested}" is already a Foundry catalog model. Choose another name so this build stays selectable.`,
+    );
+  }
 }
 
 /**
@@ -3910,6 +3931,7 @@ rl.on('line', async (line) => {
     } else if (cmd === 'importModelFolder') {
       const result = await runCatalogMutation(
         async () => {
+          await rejectPublicAliasCollision(payload.name);
           const imported = importModelFolder(payload);
           const registration = await registerImportedLocalModel(imported);
           return {
@@ -3933,6 +3955,7 @@ rl.on('line', async (line) => {
     } else if (cmd === 'linkModelFolder') {
       const result = await runCatalogMutation(
         async () => {
+          await rejectPublicAliasCollision(payload.name);
           const linked = linkModelFolder(payload);
           const registration = await registerOneLocalModel({
             modelPath: linked.target,
@@ -5051,6 +5074,7 @@ rl.on('line', async (line) => {
             removeCache: (name) => removeProviderCache(epRoot, name),
             onProgress,
             epRoot,
+            prepareCudaRuntime: prepareCudaRuntimeForSidecar,
           });
           if (outcome.removed.length) {
             log('info', `Removed broken execution provider cache: ${outcome.removed.join(', ')}`);

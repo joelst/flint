@@ -12,6 +12,31 @@ function providerName(provider) {
   return String(provider?.name || '').trim();
 }
 
+/**
+ * Discovery can still say CUDA is registered after DLL-directory preparation
+ * failed. Readiness and startup preloads must see that failure, not the raw row.
+ *
+ * @param {unknown} providers
+ * @param {{ failedEps?: string[] } | null | undefined} registration
+ */
+export function projectProviderReadiness(providers, registration) {
+  if (!Array.isArray(providers)) return providers;
+  const failedNames = new Set(
+    (Array.isArray(registration?.failedEps) ? registration.failedEps : [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (failedNames.size === 0) return providers;
+  return providers.map((provider) => {
+    if (!provider || typeof provider !== 'object') return provider;
+    const name = providerName(provider);
+    if (!name || !failedNames.has(name.toLowerCase()) || provider.isRegistered !== true) {
+      return provider;
+    }
+    return { ...provider, isRegistered: false };
+  });
+}
+
 function isCudaExecutionProvider(name) {
   const normalized = name.toLowerCase();
   return normalized.includes('cuda') && !normalized.includes('tensor');
@@ -632,7 +657,9 @@ export function createCatalogRegistrationGate(register, commitCatalog) {
       // Afterwards only explicit provider updates can change discoverEps state;
       // imports, deletion, and other catalog writes must not delay this query.
       const priorRegistration = hasSettled ? providerWriteBarrier : tail;
-      return priorRegistration.then(() => operation());
+      return priorRegistration.then(async () => (
+        projectProviderReadiness(await operation(), settled)
+      ));
     },
     isCommitConfirmed() {
       return commitConfirmed;

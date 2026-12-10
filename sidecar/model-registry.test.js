@@ -8,6 +8,7 @@ import {
   indexableLocalModel,
   localRegistrationInfo,
   mergeLocalRegistrations,
+  publicCatalogAliasCollision,
   normalizeCachedModels,
   normalizeCatalogModels,
   resolveModelId,
@@ -102,6 +103,48 @@ describe('buildCachedModelIndex', () => {
         id: 'missing-source:1',
         info: { cached: false },
       }).variants[0].isCached).toBe(false);
+    });
+
+    it('keeps every local version that shares an alias', () => {
+      const merged = mergeLocalRegistrations([], [
+        { alias: 'demo', id: 'demo:1', isCached: true, info: { task: 'chat-completion', providerType: 'LocalRegistration' } },
+        { alias: 'demo', id: 'demo:2', isCached: true, info: { task: 'chat-completion', providerType: 'LocalRegistration' } },
+        { alias: 'demo', id: 'demo:2', isCached: true, info: { task: 'chat-completion', providerType: 'LocalRegistration' } },
+      ]);
+      expect(merged.map((model) => model.id)).toEqual(['demo:1', 'demo:2']);
+      const catalog = normalizeCatalogModels(merged);
+      const index = buildModelIndex(catalog.models);
+      expect(resolveModelId(index, 'demo:1')).toEqual({ alias: 'demo', variantId: 'demo:1' });
+      expect(resolveModelId(index, 'demo:2')).toEqual({ alias: 'demo', variantId: 'demo:2' });
+      const cached = normalizeCachedModels(merged);
+      expect(cached.models).toEqual([
+        { alias: 'demo', id: 'demo:1' },
+        { alias: 'demo', id: 'demo:2' },
+      ]);
+      expect(resolveModelId(buildCachedModelIndex(cached.models), 'demo:2')).toEqual({
+        alias: 'demo',
+        variantId: 'demo:2',
+      });
+    });
+
+    it('does not let a local registration replace a public alias that has variants', () => {
+      const publicRow = {
+        alias: 'phi-4',
+        id: 'Phi-4-cuda-gpu:2',
+        info: { task: 'chat-completion' },
+        variants: [{ id: 'Phi-4-cuda-gpu:2', isCached: false }],
+      };
+      const merged = mergeLocalRegistrations(
+        [publicRow],
+        [{ alias: 'phi-4', id: 'phi-4:1', isCached: true, info: { task: 'chat-completion', providerType: 'LocalRegistration' } }],
+      );
+      expect(merged).toEqual([publicRow]);
+      expect(publicCatalogAliasCollision([publicRow], 'Phi-4')).toBe('phi-4');
+      expect(publicCatalogAliasCollision([publicRow], 'llama')).toBeNull();
+      expect(publicCatalogAliasCollision(
+        [{ alias: 'bare', id: 'bare:1', variants: [] }],
+        'bare',
+      )).toBeNull();
     });
 
     it('keeps a public row that already has variants and fills a taskless row', () => {
