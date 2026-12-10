@@ -1,12 +1,28 @@
 import { defineConfig } from "vite";
+import adapter from "@sveltejs/adapter-static";
 import { sveltekit } from "@sveltejs/kit/vite";
+import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from '@testing-library/svelte/vite';
 
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
 export default defineConfig(() => ({
-  plugins: [sveltekit(), svelteTesting({ autoCleanup: false })],
+  plugins: [
+    // Tauri has no Node.js server for SSR, so adapter-static with an index.html
+    // fallback runs the app as an SPA.
+    // See https://svelte.dev/docs/kit/single-page-apps and
+    // https://v2.tauri.app/start/frontend/sveltekit/
+    sveltekit({
+      preprocess: vitePreprocess(),
+      // SvelteKit 3 replaced the built-in `$lib` with `#lib`; keep the existing imports.
+      alias: { $lib: 'src/lib' },
+      adapter: adapter({
+        fallback: "index.html",
+      }),
+    }),
+    svelteTesting({ autoCleanup: false }),
+  ],
 
   // Externalize the Foundry SDK to avoid browser/Node builtin issues during build.
   // Real usage should move to Tauri commands or sidecar for production.
@@ -125,6 +141,7 @@ export default defineConfig(() => ({
         'src/lib/sidecar-stderr.ts',
         'src/lib/accelerator-readiness.ts',
         'src/lib/provider-recheck-status.ts',
+        'src/lib/provider-install-diagnostics.ts',
         'src/lib/status-message.ts',
         'sidecar/model-load-diagnostic.js',
         'sidecar/accelerator-merge.js',
@@ -134,6 +151,7 @@ export default defineConfig(() => ({
         'src/lib/token-estimate.ts',
         'sidecar/protocol-stdout.js',
         'sidecar/sdk-import-diagnosis.js',
+        'sidecar/chat-parameter-policy.js',
         'sidecar/chat-transport.js',
         'sidecar/session-clients.js',
         'sidecar/image-dimensions.js',
@@ -157,6 +175,7 @@ export default defineConfig(() => ({
         'sidecar/gateway-http.js',
         'sidecar/model-registry.js',
         'sidecar/activity-booking.js',
+        'sidecar/embedding-encoding.js',
         'sidecar/gateway.js',
         'src/lib/memory-watchdog.ts',
         'sidecar/pool-eviction.js',
@@ -166,11 +185,18 @@ export default defineConfig(() => ({
         'sidecar/tool-calls.js',
         'sidecar/inference-metrics.js',
         'sidecar/foundry-runtime-pin.js',
+        'sidecar/cuda-runtime-path.js',
+        'sidecar/foundry-manager-config.js',
+        'src/lib/shared-host.ts',
+        'sidecar/local-model-registration.js',
+        'src/lib/foundry-about.ts',
+        'scripts/sidecar-resource-validation.cjs',
         'sidecar/health-ring.js',
         'sidecar/cache-inventory.js',
         'scripts/release-metadata.cjs',
         'scripts/verify-ipc-contracts.cjs',
         'scripts/verify-markdown-links.cjs',
+        'scripts/stage-koffi-native.cjs',
       ],
       // Set just below the level the included files actually achieve, so the
       // gate catches regressions instead of rubber-stamping them. Raise these

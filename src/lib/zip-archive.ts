@@ -88,7 +88,7 @@ class ByteWriter {
     );
   }
 
-  concat(): Uint8Array {
+  concat(): Uint8Array<ArrayBuffer> {
     const out = new Uint8Array(this.length);
     let offset = 0;
     for (const chunk of this.chunks) {
@@ -111,7 +111,7 @@ export const MAX_ZIP_NAME_BYTES = 0xffff;
 export function createStoredZip(
   entries: readonly ZipEntry[],
   now: Date = new Date(),
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   if (entries.length === 0) throw new Error('A zip archive needs at least one file');
   // ZIP32's end record holds the entry count in 16 bits. Writing more would truncate it
   // and leave a central directory no extractor can enumerate.

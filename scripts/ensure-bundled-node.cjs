@@ -10,7 +10,7 @@
 //   node scripts/ensure-bundled-node.cjs --force
 //
 // Env:
-//   NODE_BUNDLE_VERSION=22.18.0
+//   NODE_BUNDLE_VERSION=22.23.5
 //   NODE_BUNDLE_DOWNLOAD_TIMEOUT_MS=120000  (per request; default 120s)
 //   TAURI_ENV_TARGET_TRIPLE when set by `tauri build --target …`
 //
@@ -34,7 +34,7 @@ const binariesDir = path.join(root, 'src-tauri', 'binaries');
 const stagingRoot = path.join(root, 'runtime', 'node-staging');
 
 /** Pinned Node 22 LTS line for the spike (override with NODE_BUNDLE_VERSION). */
-const DEFAULT_NODE_VERSION = process.env.NODE_BUNDLE_VERSION || '22.18.0';
+const DEFAULT_NODE_VERSION = process.env.NODE_BUNDLE_VERSION || '22.23.5';
 
 /** Per HTTPS request timeout (ms). Large archives need headroom on slow links. */
 const DOWNLOAD_TIMEOUT_MS = Math.max(
@@ -260,15 +260,24 @@ function verifyArchiveSha256(archivePath, fileName, sumsText) {
 
 function extractZipWindows(zipPath, destDir) {
   fs.mkdirSync(destDir, { recursive: true });
+  // Under a pwsh parent (GitHub's Windows `run:` shell), PSModulePath lists the
+  // PowerShell 7 modules first. Windows PowerShell then loads the PS7 Archive
+  // module, whose Expand-Archive fails on .NET Framework with a non-terminating
+  // error, so the exit code stays 0 and nothing is extracted. Let Windows
+  // PowerShell rebuild its own module path, and make any error fatal.
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === 'psmodulepath') delete env[key];
+  }
   execFileSync(
     'powershell.exe',
     [
       '-NoProfile',
       '-NonInteractive',
       '-Command',
-      `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
+      `$ErrorActionPreference = 'Stop'; Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${destDir.replace(/'/g, "''")}' -Force`,
     ],
-    { stdio: 'inherit' },
+    { stdio: 'inherit', env },
   );
 }
 
