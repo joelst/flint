@@ -254,9 +254,17 @@ function isCudaProviderName (name) {
   return normalized.includes('cuda') && !normalized.includes('tensor');
 }
 
-async function cudaPreparationFailure (deps, discovered) {
-  const names = (discovered ?? []).map((provider) => provider?.name).filter(Boolean);
-  const cudaNames = names.filter(isCudaProviderName);
+async function cudaPreparationFailure (deps, discovered, extraNames = []) {
+  const cudaNames = [];
+  const seen = new Set();
+  for (const name of [
+    ...(discovered ?? []).map((provider) => provider?.name),
+    ...extraNames,
+  ]) {
+    if (!isCudaProviderName(name) || seen.has(name)) continue;
+    seen.add(name);
+    cudaNames.push(name);
+  }
   if (cudaNames.length === 0 || typeof deps.prepareCudaRuntime !== 'function') {
     return { reason: null, names: cudaNames };
   }
@@ -368,7 +376,11 @@ export async function rebuildBrokenExecutionProviders (deps) {
   };
   let sdkResult = { success: true, failedEps: [], status: '' };
   const initial = deps.discover() ?? [];
-  const preparation = await cudaPreparationFailure(deps, initial);
+  // A cuda-ep directory can be the only evidence of CUDA. Discovery sometimes
+  // omits that provider entirely, and repairing the cache is still a CUDA
+  // registration: prepare the runtime before touching the directory.
+  const broken = brokenProviderNames(initial, deps.epRoot);
+  const preparation = await cudaPreparationFailure(deps, initial, broken);
   const registerEach = async (names) => {
     for (const name of names) {
       if (busy.includes(name)) continue;
@@ -387,7 +399,6 @@ export async function rebuildBrokenExecutionProviders (deps) {
     }
   };
 
-  const broken = brokenProviderNames(initial, deps.epRoot);
   if (broken.length === 0) {
     return {
       removed,

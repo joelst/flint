@@ -345,6 +345,72 @@ describe('rebuildBrokenExecutionProviders', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('prepares the CUDA runtime before registering a provider that only the cache names', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-ep-'));
+    fs.mkdirSync(path.join(root, 'cuda-ep'));
+    const calls = [];
+    let prepared = false;
+    let listed = false;
+    const outcome = await rebuildBrokenExecutionProviders({
+      epRoot: root,
+      discover: () => listed
+        ? [
+          { name: 'WebGpuExecutionProvider', isRegistered: true },
+          { name: 'CUDAExecutionProvider', isRegistered: true },
+        ]
+        : [{ name: 'WebGpuExecutionProvider', isRegistered: true }],
+      removeCache: (name) => removeProviderCache(root, name),
+      downloadAndRegister: async (names) => {
+        calls.push({ names, prepared });
+        listed = true;
+        return { success: true, failedEps: [] };
+      },
+      prepareCudaRuntime: async () => {
+        prepared = true;
+        return { ok: true };
+      },
+    });
+    expect(calls).toEqual([{ names: ['CUDAExecutionProvider'], prepared: true }]);
+    expect(outcome.result).toMatchObject({
+      success: true,
+      registeredEps: ['WebGpuExecutionProvider', 'CUDAExecutionProvider'],
+      failedEps: [],
+    });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('does not register a cache-only CUDA provider when runtime preparation fails', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-ep-'));
+    const cuda = path.join(root, 'cuda-ep');
+    fs.mkdirSync(cuda);
+    const calls = [];
+    let listed = false;
+    const outcome = await rebuildBrokenExecutionProviders({
+      epRoot: root,
+      discover: () => listed
+        ? [
+          { name: 'WebGpuExecutionProvider', isRegistered: true },
+          { name: 'CUDAExecutionProvider', isRegistered: true },
+        ]
+        : [{ name: 'WebGpuExecutionProvider', isRegistered: true }],
+      removeCache: (name) => removeProviderCache(root, name),
+      downloadAndRegister: async (names) => {
+        calls.push(names);
+        listed = true;
+        return { success: true, failedEps: [] };
+      },
+      prepareCudaRuntime: async () => ({ ok: false, reason: 'CUDA 12 runtime directory was not found' }),
+    });
+    expect(calls).toEqual([]);
+    expect(outcome.removed).toEqual([]);
+    expect(outcome.result.success).toBe(false);
+    expect(outcome.result.failedEps).toEqual(['CUDAExecutionProvider']);
+    expect(outcome.result.registeredEps).toEqual(['WebGpuExecutionProvider']);
+    expect(outcome.result.status).toContain('CUDA 12 runtime directory was not found');
+    expect(fs.existsSync(cuda)).toBe(true);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it('does not delete a provider that the status text only lists as available', async () => {
     const removed = [];
     const calls = [];
