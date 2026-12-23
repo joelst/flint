@@ -312,7 +312,7 @@ describe('decodeWavPcmYielding', () => {
 
 describe('yieldToMainThread', () => {
   it('uses scheduler.yield when the host provides it', async () => {
-    const host = globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } };
+    const host = globalThis as unknown as { scheduler?: { yield?: () => Promise<void> } };
     const original = host.scheduler;
     let called = 0;
     host.scheduler = {
@@ -330,7 +330,7 @@ describe('yieldToMainThread', () => {
   });
 
   it('uses a timer when the host has no scheduler.yield', async () => {
-    const host = globalThis as typeof globalThis & { scheduler?: { yield?: () => Promise<void> } };
+    const host = globalThis as unknown as { scheduler?: { yield?: () => Promise<void> } };
     const original = host.scheduler;
     host.scheduler = {};
     try {

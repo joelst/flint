@@ -15,6 +15,12 @@
 // that slug is registered. Deleting the directory, or Foundry omitting the
 // provider after that delete, is not success. Each native call names one
 // provider, because 2.0.1 fails the whole call when one provider fails.
+//
+// Core 2.4.x manages its own cache: `<slug>-ep/bundles/<bundle>/bin` plus an
+// `active` marker. Before activation it hash-verifies each bundle, and it
+// reinstalls a bundle that fails verification. Deleting such a cache gains
+// nothing when the download host works. When the download is refused, the
+// delete destroys the only verified copy, so a runtime-managed cache is kept.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -91,9 +97,19 @@ async function sweepAbandonedRemovals (dir) {
 }
 
 /**
+ * True when the cache directory uses the runtime-managed bundle layout
+ * (`bundles/` or the `active` marker), which the core verifies itself.
+ * @param {string} dir
+ */
+export function isRuntimeManagedProviderCache (dir) {
+  return fs.existsSync(path.join(dir, 'bundles')) || fs.existsSync(path.join(dir, 'active'));
+}
+
+/**
  * Delete one provider cache.
  * Returns true when the directory was removed, false when it was already
- * gone, and 'busy' when Windows still has a file in it loaded.
+ * gone, 'busy' when Windows still has a file in it loaded, and 'managed' when
+ * the runtime owns verification of this cache, which is then left in place.
  * A loaded DLL cannot be replaced in this process, so the caller must leave
  * that provider out of the registration batch.
  *
@@ -105,13 +121,14 @@ async function sweepAbandonedRemovals (dir) {
  * an interrupted delete is swept on the next call.
  * @param {string} epRoot
  * @param {unknown} epName
- * @returns {Promise<true|false|'busy'>}
+ * @returns {Promise<true|false|'busy'|'managed'>}
  */
 export async function removeProviderCache (epRoot, epName) {
   const dir = providerCacheDirectory(epRoot, epName);
   if (!dir) return false;
   await sweepAbandonedRemovals(dir);
   if (!fs.existsSync(dir)) return false;
+  if (isRuntimeManagedProviderCache(dir)) return 'managed';
   const aside = `${dir}.removing-${process.pid.toString(36)}-${Date.now().toString(36)}`;
   try {
     await fs.promises.rename(dir, aside);
@@ -232,6 +249,53 @@ function stillUnregistered (candidates, discovered) {
   return [...bySlug.values()];
 }
 
+function isCudaProviderName (name) {
+  const normalized = String(name || '').toLowerCase();
+  return normalized.includes('cuda') && !normalized.includes('tensor');
+}
+
+async function cudaPreparationFailure (deps, discovered, extraNames = []) {
+  const cudaNames = [];
+  const seen = new Set();
+  for (const name of [
+    ...(discovered ?? []).map((provider) => provider?.name),
+    ...extraNames,
+  ]) {
+    if (!isCudaProviderName(name) || seen.has(name)) continue;
+    seen.add(name);
+    cudaNames.push(name);
+  }
+  if (cudaNames.length === 0 || typeof deps.prepareCudaRuntime !== 'function') {
+    return { reason: null, names: cudaNames };
+  }
+  try {
+    const prepared = await deps.prepareCudaRuntime();
+    if (prepared && prepared.ok === false) {
+      return {
+        reason: prepared.reason || 'CUDA runtime directory is unavailable',
+        names: cudaNames,
+      };
+    }
+    return { reason: null, names: cudaNames };
+  } catch (error) {
+    return { reason: error?.message || String(error), names: cudaNames };
+  }
+}
+
+function applyCudaPreparationFailure (result, preparation) {
+  if (!preparation?.reason) return result;
+  const cudaNames = preparation.names.length ? preparation.names : ['CUDAExecutionProvider'];
+  const blocked = new Set(cudaNames.map((name) => name.toLowerCase()));
+  const failedEps = [...new Set([...(result.failedEps || []), ...cudaNames])];
+  return {
+    ...result,
+    success: false,
+    failedEps,
+    registeredEps: (result.registeredEps || []).filter((name) => !blocked.has(String(name).toLowerCase())),
+    status: cudaNames.map((name) => `${name} (${preparation.reason})`).join('; '),
+  };
+}
+
 /**
  * @param {{
  *   downloadAndRegister: (names: string[], onProgress?: (name: string, pct: number) => void) => Promise<{ success?: boolean, failedEps?: string[], status?: string }|null|undefined>,
@@ -268,15 +332,17 @@ async function registerProviders (deps, names) {
  * @param {{
  *   discover: () => Array<{ name?: string, isRegistered?: boolean }>|null|undefined,
  *   downloadAndRegister: (names: string[], onProgress?: (name: string, pct: number) => void) => Promise<{ success?: boolean, failedEps?: string[], status?: string }|null|undefined>,
- *   removeCache: (name: string) => true|false|'busy'|Promise<true|false|'busy'>,
+ *   removeCache: (name: string) => true|false|'busy'|'managed'|Promise<true|false|'busy'|'managed'>,
  *   onProgress?: (name: string, pct: number) => void,
  *   epRoot?: string|null,
+ *   prepareCudaRuntime?: () => Promise<{ ok?: boolean, reason?: string } | null | undefined>,
  * }} deps
  */
 export async function rebuildBrokenExecutionProviders (deps) {
   const removed = [];
   const attempted = [];
   const busy = [];
+  const kept = [];
   const registeredNames = (discovered) => (discovered ?? [])
     .filter((ep) => ep?.isRegistered && ep.name)
     .map((ep) => ep.name);
@@ -292,6 +358,11 @@ export async function rebuildBrokenExecutionProviders (deps) {
       if (!busy.includes(name)) busy.push(name);
       return 'busy';
     }
+    if (outcome === 'managed') {
+      // Registration still runs: the runtime re-verifies this cache itself.
+      if (!kept.includes(name)) kept.push(name);
+      return 'kept';
+    }
     if (outcome) {
       if (!removed.includes(name)) removed.push(name);
       return 'removed';
@@ -304,9 +375,22 @@ export async function rebuildBrokenExecutionProviders (deps) {
     }
   };
   let sdkResult = { success: true, failedEps: [], status: '' };
+  const initial = deps.discover() ?? [];
+  // A cuda-ep directory can be the only evidence of CUDA. Discovery sometimes
+  // omits that provider entirely, and repairing the cache is still a CUDA
+  // registration: prepare the runtime before touching the directory.
+  const broken = brokenProviderNames(initial, deps.epRoot);
+  const preparation = await cudaPreparationFailure(deps, initial, broken);
   const registerEach = async (names) => {
     for (const name of names) {
       if (busy.includes(name)) continue;
+      // DLL-directory setup is a prerequisite, not a cache rebuild. Removing
+      // the CUDA cache here would discard the only copy when the download is
+      // unnecessary or still unreachable.
+      if (preparation.reason && isCudaProviderName(name)) {
+        rememberAttempt([name]);
+        continue;
+      }
       const outcome = await classify(name);
       if (outcome === 'busy') continue;
       const result = await registerProviders(deps, [name]);
@@ -315,19 +399,18 @@ export async function rebuildBrokenExecutionProviders (deps) {
     }
   };
 
-  const initial = deps.discover() ?? [];
-  const broken = brokenProviderNames(initial, deps.epRoot);
   if (broken.length === 0) {
     return {
       removed,
       attempted,
       busy,
-      result: {
+      kept,
+      result: applyCudaPreparationFailure({
         success: true,
         failedEps: [],
         registeredEps: registeredNames(initial),
         status: 'No broken providers',
-      },
+      }, preparation),
     };
   }
 
@@ -345,13 +428,14 @@ export async function rebuildBrokenExecutionProviders (deps) {
     removed,
     attempted,
     busy,
-    result: {
+    kept,
+    result: applyCudaPreparationFailure({
       success: stillBroken.length === 0,
       failedEps: stillBroken,
       registeredEps: registeredNames(final),
       status: stillBroken.length
         ? (sdkResult?.status || 'Provider still not registered')
         : 'Providers rebuilt',
-    },
+    }, preparation),
   };
 }

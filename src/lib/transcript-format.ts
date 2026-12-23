@@ -273,7 +273,7 @@ export function buildCaptionDownloads(
 /** A single file to hand to the browser. `body` is already the exact bytes to write. */
 export interface CaptionArtifact {
   fileName: string;
-  body: Uint8Array;
+  body: Uint8Array<ArrayBuffer>;
   mimeType: string;
   /** The files inside, for status copy. One name unless this is an archive. */
   contents: string[];

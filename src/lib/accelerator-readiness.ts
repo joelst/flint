@@ -96,13 +96,22 @@ export function hasRegisteredAccelerator(providers: EpInfo[]): boolean {
 }
 
 function registeredProviderNames(readiness: AcceleratorReadiness): Set<string> {
+  const failed = new Set(
+    (readiness.registration?.failedEps ?? [])
+      .map(normalizeProviderName)
+      .filter(Boolean),
+  );
   const names = [
     ...readiness.providers
       .filter((provider) => provider.isRegistered)
       .map((provider) => provider.name),
     ...(readiness.registration?.registeredEps ?? []),
   ];
-  return new Set(names.map(normalizeProviderName).filter(Boolean));
+  return new Set(
+    names
+      .map(normalizeProviderName)
+      .filter((name) => name && !failed.has(name)),
+  );
 }
 
 /**

@@ -12,6 +12,55 @@ function providerName(provider) {
   return String(provider?.name || '').trim();
 }
 
+/**
+ * Discovery can still say CUDA is registered after DLL-directory preparation
+ * failed. Readiness and startup preloads must see that failure, not the raw row.
+ *
+ * @param {unknown} providers
+ * @param {{ failedEps?: string[] } | null | undefined} registration
+ */
+export function projectProviderReadiness(providers, registration) {
+  if (!Array.isArray(providers)) return providers;
+  const failedNames = new Set(
+    (Array.isArray(registration?.failedEps) ? registration.failedEps : [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean),
+  );
+  if (failedNames.size === 0) return providers;
+  return providers.map((provider) => {
+    if (!provider || typeof provider !== 'object') return provider;
+    const name = providerName(provider);
+    if (!name || !failedNames.has(name.toLowerCase()) || provider.isRegistered !== true) {
+      return provider;
+    }
+    return { ...provider, isRegistered: false };
+  });
+}
+
+function isCudaExecutionProvider(name) {
+  const normalized = name.toLowerCase();
+  return normalized.includes('cuda') && !normalized.includes('tensor');
+}
+
+// CUDA before everything else, TensorRT last. SDK 2.3.0 fixed out-of-memory
+// failures when TensorRT-RTX was registered before CUDA.
+function executionProviderRegistrationRank(name) {
+  if (isCudaExecutionProvider(name)) return 0;
+  if (name.toLowerCase().includes('tensor')) return 2;
+  return 1;
+}
+
+function sortProvidersForRegistration(providers) {
+  return providers
+    .map((provider, index) => ({ provider, index }))
+    .sort((left, right) => {
+      const rank = executionProviderRegistrationRank(providerName(left.provider))
+        - executionProviderRegistrationRank(providerName(right.provider));
+      return rank || left.index - right.index;
+    })
+    .map((entry) => entry.provider);
+}
+
 // Module-private and non-enumerable so callers receive the SDK-shaped result while
 // the gate can distinguish an empty-discovery fallback failure from other retries.
 // The register callback must return this result object unchanged.
@@ -38,6 +87,24 @@ export async function registerDiscoveredExecutionProviders(manager, onProgress, 
 
   let usedLegacyFallback = false;
   let fallbackResult = null;
+  let cudaRuntimePromise = null;
+  async function cudaRuntimeFailure() {
+    if (!cudaRuntimePromise) {
+      cudaRuntimePromise = (async () => {
+        if (typeof options.prepareCudaRuntime !== 'function') return null;
+        try {
+          const prepared = await options.prepareCudaRuntime();
+          if (prepared && prepared.ok === false) {
+            return prepared.reason || 'CUDA runtime directory is unavailable';
+          }
+          return null;
+        } catch (error) {
+          return errorMessage(error);
+        }
+      })();
+    }
+    return cudaRuntimePromise;
+  }
   const initial = discoveredProviders(manager);
   if (initial.length === 0) {
     // An empty list is not proof the machine has no GPU. Discovery can be empty
@@ -49,6 +116,17 @@ export async function registerDiscoveredExecutionProviders(manager, onProgress, 
         status: 'No execution providers discovered yet',
         registeredEps: [],
         failedEps: [],
+        retry: true,
+      };
+    }
+    // The no-argument fallback may select CUDA before discovery names it.
+    const cudaFailure = await cudaRuntimeFailure();
+    if (cudaFailure) {
+      return {
+        success: false,
+        status: `CUDAExecutionProvider preparation failed: ${cudaFailure}`,
+        registeredEps: [],
+        failedEps: ['CUDAExecutionProvider'],
         retry: true,
       };
     }
@@ -73,14 +151,21 @@ export async function registerDiscoveredExecutionProviders(manager, onProgress, 
   // Eight covers the providers this machine can surface (CPU, CUDA, WebGPU,
   // TensorRT, DML, QNN, OpenVINO) with one spare pass.
   for (let pass = 0; pass < 8; pass++) {
-    const pending = discoveredProviders(manager).filter((provider) => {
+    const pending = sortProvidersForRegistration(discoveredProviders(manager).filter((provider) => {
       const name = providerName(provider);
       return name && !provider.isRegistered && !attempted.has(name);
-    });
+    }));
     if (pending.length === 0) break;
     for (const provider of pending) {
       const name = providerName(provider);
       attempted.add(name);
+      if (isCudaExecutionProvider(name)) {
+        const reason = await cudaRuntimeFailure();
+        if (reason) {
+          failures.set(name, reason);
+          continue;
+        }
+      }
       try {
         await manager.downloadAndRegisterEps([name], onProgress);
       } catch (error) {
@@ -104,6 +189,14 @@ export async function registerDiscoveredExecutionProviders(manager, onProgress, 
     const name = providerName(provider);
     if (!name || seen.has(name)) continue;
     seen.add(name);
+    if (isCudaExecutionProvider(name)) {
+      const reason = await cudaRuntimeFailure();
+      if (reason) {
+        failedEps.push(name);
+        failures.set(name, reason);
+        continue;
+      }
+    }
     if (provider.isRegistered) {
       registeredEps.push(name);
       failures.delete(name);
@@ -564,7 +657,9 @@ export function createCatalogRegistrationGate(register, commitCatalog) {
       // Afterwards only explicit provider updates can change discoverEps state;
       // imports, deletion, and other catalog writes must not delay this query.
       const priorRegistration = hasSettled ? providerWriteBarrier : tail;
-      return priorRegistration.then(() => operation());
+      return priorRegistration.then(async () => (
+        projectProviderReadiness(await operation(), settled)
+      ));
     },
     isCommitConfirmed() {
       return commitConfirmed;
@@ -602,16 +697,20 @@ export function createCatalogRegistrationGate(register, commitCatalog) {
           // before changing it. Treat that first lookup as restart-bound uncertainty:
           // it may establish a stale native snapshot before the mutation completes.
           const catalogReadBeforeMutation = options.catalogReadBeforeMutation === true;
-          let catalogRefreshRequiresRestart = committed || catalogReadBeforeMutation;
+          let catalogRefreshRequiresRestart = options.confirmCatalogCommit === false
+            ? false
+            : committed || catalogReadBeforeMutation;
           if (catalogReadBeforeMutation) committed = true;
           const result = await operation();
-          try {
-            await confirmCatalogCommit();
-          } catch (error) {
-            // The local mutation is already durable. Report snapshot uncertainty
-            // separately so callers do not mistake a read failure for a failed mutation.
-            onCommitError(error);
-            catalogRefreshRequiresRestart = true;
+          if (options.confirmCatalogCommit !== false) {
+            try {
+              await confirmCatalogCommit();
+            } catch (error) {
+              // The local mutation is already durable. Report snapshot uncertainty
+              // separately so callers do not mistake a read failure for a failed mutation.
+              onCommitError(error);
+              catalogRefreshRequiresRestart = true;
+            }
           }
           return {
             result,

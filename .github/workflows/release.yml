@@ -42,7 +42,7 @@ jobs:
             bundles: dmg,app
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.checkout_ref || github.ref }}
 
@@ -79,7 +79,7 @@ jobs:
           }
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7.1.0
         with:
           node-version: "22"
           cache: "npm"
@@ -90,7 +90,7 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -105,12 +105,12 @@ jobs:
         run: node scripts/hydrate-foundry-native.cjs --save
 
       - name: Cache bundled Node binary
-        uses: actions/cache@v4
+        uses: actions/cache@v5.1.0
         with:
           path: |
             src-tauri/binaries
             runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-v22.18.0-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
+          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-v22.23.5-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
 
       # Tauri externalBin must exist before build; also stage target triple for cross builds.
       - name: Stage bundled Node (externalBin)
@@ -295,8 +295,40 @@ jobs:
       - name: Smoke test bundled Node + Foundry SDK
         run: npm run smoke:node -- --target ${{ matrix.target }}
 
+      - name: Install signed MSI and smoke installed runtime
+        if: ${{ matrix.os == 'windows-latest' && contains(steps.version.outputs.win_bundles, 'msi') }}
+        shell: pwsh
+        run: |
+          $msi = @(Get-ChildItem -LiteralPath 'src-tauri\target\x86_64-pc-windows-msvc\release\bundle\msi' -Filter '*.msi' -File)
+          if ($msi.Count -ne 1) {
+            throw "Expected one signed MSI, found $($msi.Count)."
+          }
+          $installDir = Join-Path $env:RUNNER_TEMP 'flint-installed'
+          $log = Join-Path $env:RUNNER_TEMP 'flint-msi-install.log'
+          $installer = Start-Process -FilePath 'msiexec.exe' -ArgumentList @(
+            '/i', ('"' + $msi[0].FullName + '"'), ('INSTALLDIR="' + $installDir + '"'),
+            '/qn', '/norestart', '/l*v', ('"' + $log + '"')
+          ) -PassThru -Wait
+          if ($installer.ExitCode -ne 0) {
+            if (Test-Path -LiteralPath $log -PathType Leaf) {
+              Get-Content -LiteralPath $log -Tail 35
+            }
+            throw "MSI installation failed with exit code $($installer.ExitCode)."
+          }
+          $exe = Join-Path $installDir 'Flint.exe'
+          if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+            throw "Installed executable not found at $($exe)."
+          }
+          if ((Get-AuthenticodeSignature -FilePath $exe).Status -ne 'Valid') {
+            throw 'The installed executable does not have a valid Authenticode signature.'
+          }
+          & npm run smoke:runtime -- --exe $exe
+          if ($LASTEXITCODE -ne 0) {
+            throw "Installed runtime smoke failed with exit code $($LASTEXITCODE)."
+          }
+
       - name: Upload updater metadata
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: updater-metadata-${{ matrix.target }}
           path: |
@@ -307,7 +339,7 @@ jobs:
 
       - name: Upload debug symbols
         if: matrix.os == 'windows-latest'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.target }}-symbols
           path: src-tauri/target/${{ matrix.target }}/release/*.pdb

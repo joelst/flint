@@ -115,6 +115,35 @@ cache repair. If the catalog snapshot is unconfirmed, repair is deferred without
 removing provider caches. After a confirmed snapshot, provider repair can proceed,
 but Flint must restart before newly available variants enter the model catalog.
 
+### Troubleshoot Windows accelerator downloads
+
+When Foundry logged why CUDA or WebGPU did not register, Flint's status names
+it after startup or **Recheck Providers**. For example: `CUDAExecutionProvider
+download failed with HTTP 403 for cuda-ep-bins-win-x64-….zip`. The full Foundry
+lines from the same attempt are in **Diagnostics → Diagnostic Log**. A `403`
+means the provider bundle request was denied before the provider could load. If
+the status also says **Foundry stopped retrying** the provider, the runtime will
+not try that install again in this session: restart Flint before rechecking.
+Recheck keeps a runtime-managed provider cache (`bundles/` or `active` under
+`~/.flint/ep/<provider>-ep`) rather than deleting it. Check the artifact URL with your network
+administrator. If it still returns Azure `AuthorizationFailure`, report the
+SDK/core version, artifact URL, UTC timestamp, and Azure request reference
+(`x-azure-ref`, if present) to Foundry Local support. Use a CPU variant in the
+meantime. Deleting the cache or copying provider DLLs from an older runtime does
+not fix a denied download. Once the download is reachable, restart Flint (or
+recheck providers if Foundry has not stopped retrying), then restart again if
+needed to refresh the catalog.
+
+A Defender attack surface reduction (ASR) block is a separate diagnosis. In
+Event Viewer, open **Applications and Services Logs → Microsoft → Windows →
+Windows Defender → Operational** and check event **1121** for the same time and
+blocked file (`Path`). The
+[prevalence, age, or trusted list rule](https://learn.microsoft.com/en-us/defender-endpoint/attack-surface-reduction-rules-reference#block-executable-files-from-running-unless-they-meet-a-prevalence-age-or-trusted-list-criterion)
+can block the temporary helper launched by an unsigned NSIS uninstaller. That
+is an uninstall block, not a CUDA registration block. Prefer official signed
+installers, and have your security administrator review any block on a verified
+release rather than disabling ASR.
+
 ## Uninstall leftovers
 
 Removing the app does not delete:
@@ -126,7 +155,7 @@ Delete those directories only if you intend to drop local models and chat histor
 
 ## Updater
 
-The in-app updater follows GitHub `releases/latest`. **Prereleases are skipped** — 0.7.0 evaluation builds must be installed by hand. **0.9.0** was the first stable publish (skip 0.8.0) so `latest.json` resolves; that was the upgrade test from 0.7.0. The current published stable release is **0.9.2**. **0.10.0** is the next release from this tree and is not published. **1.0.0** is a later stable after 0.10.0 qualification.
+The in-app updater follows GitHub `releases/latest`. **Prereleases are skipped** — 0.7.0 evaluation builds must be installed by hand. **0.9.0** was the first stable publish (skip 0.8.0) so `latest.json` resolves; that was the upgrade test from 0.7.0. The current published stable release is **0.10.0**. **0.11.0** is in qualification and is not published. **1.0.0** is a later stable after the qualification gates are complete.
 
 Checking for updates is always manual (**Settings → About → Check**); Flint does not poll for updates automatically and shows no update-available banner elsewhere in the app. When an update is available, About offers two paths: **Install** it in place (visible download progress, then **Restart to update** or **Later**), or **View release** to open the GitHub release page and download/install it yourself.
 

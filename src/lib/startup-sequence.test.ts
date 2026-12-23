@@ -229,7 +229,7 @@ describe('prepareHydratedRuntime', () => {
       'const restartGuidance = resolveAcceleratorRestartGuidance(readiness.registration);',
     );
     expect(setup).toMatch(
-      /if \(restartGuidance\) \{[\s\S]*?statusMessage = restartGuidance;[\s\S]*?appendAppLog\(statusMessage, "warn"\);/,
+      /if \(restartGuidance\) \{[\s\S]*?statusMessage = withProviderInstallIssue\(restartGuidance, installIssue\);[\s\S]*?appendAppLog\(statusMessage, "warn"\);/,
     );
   });
 
