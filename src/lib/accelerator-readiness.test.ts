@@ -123,6 +123,7 @@ describe('evaluateStartupPreload', () => {
       generation: 1,
       registration: {
         success: false,
+        status: 'CUDA preparation failed',
         registeredEps: ['CUDAExecutionProvider', 'CPUExecutionProvider'],
         failedEps: ['CUDAExecutionProvider'],
       },
