@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDecisionRequest,
   buildRankingRequest,
+  DECISION_MAX_CRITERIA,
+  DECISION_MAX_QUESTIONS,
   decisionPayloadError,
   rankingPayloadError,
   RANK_MAX_ANSWERS,
@@ -28,6 +30,14 @@ describe('rankingPayloadError', () => {
     expect(rankingPayloadError({ answers: [1] })).toMatch(/non-empty strings/);
     expect(rankingPayloadError({ answers: Array(RANK_MAX_ANSWERS + 1).fill('a') })).toMatch(/at most/);
     expect(rankingPayloadError({ answers: ['x'.repeat(RANK_MAX_ANSWER_CHARS + 1)] })).toMatch(/longer than/);
+  });
+
+  it('accepts the maximum answer count, answer length and structured depth', () => {
+    expect(rankingPayloadError({ answers: Array(RANK_MAX_ANSWERS).fill('a') })).toBeNull();
+    expect(rankingPayloadError({ answers: ['x'.repeat(RANK_MAX_ANSWER_CHARS)] })).toBeNull();
+    let deepest: unknown = 'x';
+    for (let i = 0; i < STRUCTURED_MAX_DEPTH; i += 1) deepest = [deepest];
+    expect(structuredValueError(deepest, 'v')).toBeNull();
   });
 
   it('bounds the question, the structured context and the temperature', () => {
@@ -81,6 +91,40 @@ describe('decisionPayloadError', () => {
     })).toMatch(/larger than/);
     expect(decisionPayloadError({ questions: { a: { ...choice, instructions: { n: NaN } } } })).toMatch(/finite/);
     expect(decisionPayloadError({ questions: { a: choice }, state: () => 1 })).toMatch(/JSON-compatible/);
+  });
+
+  it('counts questions and state together, and allows exactly the limit', () => {
+    const questions = { a: choice };
+    // A string serializes with two added quotes.
+    const room = STRUCTURED_MAX_JSON_CHARS - JSON.stringify(questions).length - 2;
+    expect(decisionPayloadError({ questions, state: 'x'.repeat(room) })).toBeNull();
+    expect(decisionPayloadError({ questions, state: 'x'.repeat(room + 1) })).toMatch(/larger than/);
+    // Each part is under the limit on its own; only their sum is over it.
+    const half = 'x'.repeat(STRUCTURED_MAX_JSON_CHARS / 2);
+    expect(decisionPayloadError({
+      questions: { a: { ...choice, instructions: half } }, state: half,
+    })).toMatch(/larger than/);
+  });
+
+  it('accepts each question and criteria limit exactly and refuses one more', () => {
+    const noul = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`q${i}`, { type: 'noul' }]));
+    expect(decisionPayloadError({ questions: noul(DECISION_MAX_QUESTIONS) })).toBeNull();
+    expect(decisionPayloadError({ questions: noul(DECISION_MAX_QUESTIONS + 1) })).toMatch(/at most 16/);
+
+    const keyed = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`c${i}`, 'x']));
+    const listed = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
+    expect(decisionPayloadError({
+      questions: { a: { type: 'choice', criteria: keyed(DECISION_MAX_CRITERIA) } },
+    })).toBeNull();
+    expect(decisionPayloadError({
+      questions: { a: { type: 'choice', criteria: keyed(DECISION_MAX_CRITERIA + 1) } },
+    })).toMatch(/1 to 255/);
+    expect(decisionPayloadError({
+      questions: { a: { type: 'score', criteria: listed(DECISION_MAX_CRITERIA) } },
+    })).toBeNull();
+    expect(decisionPayloadError({
+      questions: { a: { type: 'score', criteria: listed(DECISION_MAX_CRITERIA + 1) } },
+    })).toMatch(/1 to 255/);
   });
 
   it('reports a field nested too deeply to serialise instead of throwing', () => {

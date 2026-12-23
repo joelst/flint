@@ -238,6 +238,11 @@ describe('buildRequestSnippet', () => {
     expect(ok).toContain('Temperature = 0.5f,');
     expect(ok).toContain('TopP = 0.9f,');
     expect(ok).toContain('MaxOutputTokenCount = 12,');
+    // The largest value a C# int holds is written; one more is left out.
+    expect(buildRequestSnippet('csharp', request({ maxTokens: 2_147_483_647 })))
+      .toContain('MaxOutputTokenCount = 2147483647,');
+    expect(buildRequestSnippet('csharp', request({ maxTokens: 2_147_483_648 })))
+      .not.toContain('MaxOutputTokenCount');
   });
 
   it('C# escapes a lone surrogate but keeps a valid pair intact', () => {

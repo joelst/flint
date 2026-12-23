@@ -6263,6 +6263,39 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       expect(upstreamHits).toEqual([]);
     }, 30000);
 
+    // Positive control for the test above: its assertions are all negative, so they would also
+    // pass if the request never parked behind the held unload. The same timeline with a client
+    // that stays must evict and load, which proves the scenario reaches the guard. The gateway
+    // has no server-side hook to show the request had arrived before the unload was released,
+    // so this catches a request that never fires, not one that fires late.
+    it('evicts and loads in the same queued admission when the client stays', async () => {
+      const port = await startGatewayFor();
+      await loadViaIpc(3, 'held-a');
+      await loadViaIpc(4, 'held-b');
+      await capResidentModels(2);
+      holdUnload();
+      const third = reply(5);
+      send({ id: 5, cmd: 'load', alias: 'held-c' });
+      await waitForSidecarEvent('model-unloaded:held-a');
+
+      const body = JSON.stringify({ model: 'fake-model', answers: ['a'], question: 'q' });
+      const client = httpRequest({
+        host: '127.0.0.1', port, path: '/v1/rank', method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      });
+      client.on('error', () => {});
+      client.end(body);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 400));
+        releaseUnload();
+        expect((await third).ok).toBe(true);
+        await waitForSidecarEvent('model-unloaded:held-b');
+        await waitForSidecarEvent('model-loaded:fake-model');
+      } finally {
+        client.destroy();
+      }
+    }, 30000);
+
     it('loads nothing for a client that left while its own admission was evicting another model', async () => {
       const port = await startGatewayFor();
       await loadViaIpc(3, 'fake-decision');

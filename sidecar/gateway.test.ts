@@ -1605,6 +1605,25 @@ describe('gateway streaming', () => {
     expect(upstream.state.hits.at(-1)?.body).toBe(body);
   });
 
+  it('accepts a declared body exactly at the configured cap and refuses one byte more', async () => {
+    const exactBody = JSON.stringify({ model: 'm', pad: '' });
+    gateway = await startGateway({ maxBufferedBody: Buffer.byteLength(exactBody) });
+    const declared = (body: string) => ({
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)) },
+      body,
+    });
+
+    const exact = await request(gateway.publicPort, '/v1/chat/completions', declared(exactBody));
+    expect(exact.status).toBe(400);
+    expect(upstream.state.hits.at(-1)?.body).toBe(exactBody);
+
+    const over = await request(
+      gateway.publicPort, '/v1/chat/completions', declared(JSON.stringify({ model: 'm', pad: 'x' })),
+    );
+    expect(over.status).toBe(413);
+  });
+
   it('does not autoload for a non-loopback caller', async () => {
     let called = false;
     gateway = await startGateway({
@@ -3113,6 +3132,25 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       onActivity: (model, phase) => { events.push([model, phase]); },
     });
     const res = await post('/v1/responses', { model: VARIANT, input: 'x'.repeat(500) });
+    expect(res.status).toBe(413);
+    expect(upstream.state.hits).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('refuses an undeclared /v1/responses body past the buffer cap too', async () => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const events: Array<[string, string]> = [];
+    gateway = await startGateway({
+      autoload: false,
+      maxBufferedBody: 64,
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const res = await request(gateway.publicPort, '/v1/responses', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
+      body: JSON.stringify({ model: VARIANT, input: 'x'.repeat(500) }),
+    });
     expect(res.status).toBe(413);
     expect(upstream.state.hits).toHaveLength(0);
     expect(events).toEqual([]);
