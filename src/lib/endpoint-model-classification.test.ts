@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildEndpointModelClassifier,
   endpointModelKind,
+  isChatCapableModel,
 } from './endpoint-model-classification';
 
 describe('endpoint model classification', () => {
@@ -102,6 +103,50 @@ describe('endpoint model classification', () => {
 
     expect(classify('shared-id', 'vectorizer')).toBe('embed');
     expect(classify('shared-id', 'chat-model')).toBe('chat');
+  });
+
+  it('classifies the SDK 2.5.0 ranking and decision tasks and their pre-2.5.0 spellings', () => {
+    expect(endpointModelKind({ alias: 'clm-v0.1-8b', task: 'ranking' })).toBe('rank');
+    expect(endpointModelKind({ alias: 'old-ranker', task: 'text-ranking' })).toBe('rank');
+    expect(endpointModelKind({ alias: 'kev-4b', task: 'decision' })).toBe('decision');
+    expect(endpointModelKind({ alias: 'old-kev', info: { task: 'typed-decision' } })).toBe('decision');
+    expect(endpointModelKind({ alias: 'tagged', capabilities: ['ranking'] })).toBe('rank');
+    // Declared task metadata beats a name that merely looks like an embedding model.
+    expect(endpointModelKind({ alias: 'embed-ranker', task: 'ranking' })).toBe('rank');
+    // Whole tokens only: an unrelated task that contains the word is not a one-shot session.
+    expect(endpointModelKind({ alias: 'assistant', task: 'decision-support-chat' })).toBe('chat');
+    expect(endpointModelKind({ alias: 'assistant', task: 'decision-support' })).toBeNull();
+    expect(endpointModelKind({ alias: 'assistant', task: 'chat-completion' })).toBe('chat');
+  });
+
+  it('recognises an explicit reranker name only when no task is declared', () => {
+    expect(endpointModelKind({ alias: 'qwen3-reranker-0.6b' })).toBe('rank');
+    expect(endpointModelKind({
+      alias: 'qwen3-reranker-0.6b',
+      variants: [{ id: 'qwen3-reranker-0.6b-generic-cpu:1' }],
+    })).toBe('rank');
+    expect(endpointModelKind({ alias: 'qwen3-reranker-0.6b', task: 'chat-completion' })).toBe('chat');
+    expect(endpointModelKind({ alias: 'prerank-planner' })).toBeNull();
+  });
+
+  it('keeps ranking and decision variants out of the endpoint classifier chat default', () => {
+    const classify = buildEndpointModelClassifier([
+      { alias: 'clm-v0.1-8b', task: 'ranking', variants: [{ id: 'clm-v0.1-8b-generic-cpu:2' }] },
+      { alias: 'kev-0.8b', task: 'decision', variants: [{ id: 'kev-0.8b-generic-gpu:2' }] },
+    ]);
+
+    expect(classify('clm-v0.1-8b-generic-cpu:2', null)).toBe('rank');
+    expect(classify('clm-v0.1-8b-generic-cpu', 'clm-v0.1-8b')).toBe('rank');
+    expect(classify('kev-0.8b-generic-gpu', null)).toBe('decision');
+  });
+
+  it('offers only chat or unknown models where a chat model is expected', () => {
+    expect(isChatCapableModel({ alias: 'qwen3-0.6b', task: 'chat-completion' })).toBe(true);
+    expect(isChatCapableModel({ alias: 'opaque-model' })).toBe(true);
+    expect(isChatCapableModel({ alias: 'kev-0.8b', task: 'decision' })).toBe(false);
+    expect(isChatCapableModel({ alias: 'clm-v0.1-8b', task: 'ranking' })).toBe(false);
+    expect(isChatCapableModel({ alias: 'qwen3-embedding-0.6b', task: 'embeddings' })).toBe(false);
+    expect(isChatCapableModel({ alias: 'parakeet-tdt-0.6b-v3' })).toBe(false);
   });
 
   it('wires the covered catalog classifier into the page self-test call', () => {

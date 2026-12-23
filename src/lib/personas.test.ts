@@ -24,6 +24,12 @@ describe('persona helpers', () => {
     expect(tags).toEqual(['general']);
   });
 
+  it('tags one-shot ranking and decision models without a general fallback', () => {
+    expect(getModelTags('clm-v0.1-8b', { task: 'ranking' })).toEqual(['ranking']);
+    expect(getModelTags('kev-4b', { task: 'decision' })).toEqual(['decision']);
+    expect(getModelTags('old-kev', { task: 'typed-decision' })).toEqual(['decision']);
+  });
+
   it('prefers matching persona tags', () => {
     const score = scorePersonaForModel(
       { id: 'p1', name: 'Coder', prompt: 'x', tags: ['coding', 'general'] },

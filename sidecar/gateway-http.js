@@ -191,7 +191,12 @@ export function rewriteModelName (body, name) {
   // Already correct: return the original rather than a re-serialised equivalent.
   if (parsed.model === name) return body;
   parsed.model = name;
-  return JSON.stringify(parsed);
+  try {
+    return JSON.stringify(parsed);
+  } catch {
+    // A body nested deeper than the serialiser's stack parses but cannot be written back.
+    return null;
+  }
 }
 
 /**

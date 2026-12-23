@@ -51,6 +51,13 @@ describe('command classification', () => {
     expect(COMMAND_EFFECTS.ensureAccelerators).toBe('effectful');
   });
 
+  it('classifies ranking and decision requests as effectful because they can load a model', () => {
+    expect(COMMAND_EFFECTS.rankCandidates).toBe('effectful');
+    expect(COMMAND_EFFECTS.decide).toBe('effectful');
+    expect(certaintyFor('rankCandidates', 'connection-lost')).toBe('unknown');
+    expect(certaintyFor('decide', 'write-failed')).toBe('unknown');
+  });
+
   it('classifies commands that reach outside the sidecar as effectful', () => {
     expect(COMMAND_EFFECTS.wslStatus).toBe('query');
     expect(COMMAND_EFFECTS.wslShutdown).toBe('effectful');

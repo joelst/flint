@@ -1,6 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   selectEvictions,
+  executeEvictionPlan,
   normalizeEvictionConfig,
   normalizePriority,
   describeEviction,
@@ -229,6 +232,63 @@ describe('normalizePriority', () => {
     expect(normalizePriority('normal')).toBe('normal');
     expect(normalizePriority('urgent')).toBe('normal');
     expect(normalizePriority(undefined)).toBe('normal');
+  });
+});
+
+describe('executeEvictionPlan', () => {
+  const plan = [
+    { alias: 'a', reason: 'cap' as const },
+    { alias: 'b', reason: 'cap' as const },
+    { alias: 'c', reason: 'idle' as const },
+  ];
+
+  it('unloads each item in order and reports only the ones that were unloaded', async () => {
+    const order: string[] = [];
+    const evicted: string[] = [];
+    const done = await executeEvictionPlan(plan, {
+      // `b` cannot be unloaded (null: no unload started), `c` can.
+      unload: (item) => { order.push(item.alias); return item.alias === 'b' ? null : Promise.resolve(true); },
+      onEvicted: (item) => evicted.push(item.alias),
+    });
+    expect(order).toEqual(['a', 'b', 'c']);
+    expect(done.map((item) => item.alias)).toEqual(['a', 'c']);
+    expect(evicted).toEqual(['a', 'c']);
+  });
+
+  it('asks skip again for each item just before its own unload', async () => {
+    let busy = false;
+    const order: string[] = [];
+    await executeEvictionPlan(plan, {
+      // `b` becomes busy while `a` is being unloaded.
+      skip: (item) => item.alias === 'b' && busy,
+      unload: async (item) => { order.push(item.alias); if (item.alias === 'a') busy = true; return true; },
+    });
+    expect(order).toEqual(['a', 'c']);
+  });
+
+  it('stops before the next unload once nobody needs the room, without undoing the one that ran', async () => {
+    let wanted = true;
+    const order: string[] = [];
+    const done = await executeEvictionPlan(plan, {
+      // The caller leaves while `a` is being unloaded.
+      proceed: () => wanted,
+      unload: async (item) => { order.push(item.alias); wanted = false; return true; },
+    });
+    expect(order).toEqual(['a']);
+    expect(done.map((item) => item.alias)).toEqual(['a']);
+  });
+
+  it('unloads nothing when the caller has already gone', async () => {
+    const unload = vi.fn(async () => true);
+    expect(await executeEvictionPlan(plan, { proceed: () => false, unload })).toEqual([]);
+    expect(unload).not.toHaveBeenCalled();
+  });
+  it('is fed the caller\'s liveness by the sidecar\'s admission sweep', () => {
+    // The sidecar entry point cannot be imported, so pin the call sites as text.
+    const source = readFileSync(join(process.cwd(), 'sidecar', 'foundry-sidecar-main.js'), 'utf8');
+    expect(source).toContain('return executeEvictionPlan(plan, {');
+    expect(source).toContain('proceed: options.proceed,');
+    expect(source).toContain('proceed: () => isStillWanted(isWanted),');
   });
 });
 

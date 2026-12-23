@@ -70,6 +70,49 @@ function readUtf16FileVersion(buffer) {
   return null;
 }
 
+const MH_MAGIC_64 = 0xfeedfacf;
+const LC_ID_DYLIB = 0xd;
+
+/**
+ * The install-name version (`current version`) of a thin 64-bit little-endian Mach-O
+ * dylib, as `major.minor.patch`, or null when it cannot be read. ONNX Runtime stamps its
+ * release there (1.32.0 for Foundry 2.5.0); ORT-GenAI and the Foundry core stamp 0.0.0, so
+ * only ONNX Runtime can be proven this way.
+ */
+function readMachOCurrentVersion(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 32) return null;
+  if (buffer.readUInt32LE(0) !== MH_MAGIC_64) return null;
+  const commandCount = buffer.readUInt32LE(16);
+  let offset = 32;
+  for (let i = 0; i < commandCount; i += 1) {
+    if (offset + 8 > buffer.length) return null;
+    const command = buffer.readUInt32LE(offset);
+    const size = buffer.readUInt32LE(offset + 4);
+    if (size < 8 || offset + size > buffer.length) return null;
+    if (command === LC_ID_DYLIB) {
+      if (size < 24) return null;
+      const packed = buffer.readUInt32LE(offset + 16);
+      return `${packed >>> 16}.${(packed >>> 8) & 0xff}.${packed & 0xff}`;
+    }
+    offset += size;
+  }
+  return null;
+}
+
+/** Windows: the FileVersion resource. macOS: the ONNX Runtime install-name version. Else not checked. */
+function readNativeFileVersion(platformKey, file, filePath) {
+  if (!file.runtimeVersion) return undefined;
+  const isWindows = platformKey.startsWith('win32-');
+  const isMacOnnxRuntime = platformKey === 'darwin-arm64' && /^libonnxruntime(?:\.\d+)?\.dylib$/.test(file.name);
+  if (!isWindows && !isMacOnnxRuntime) return undefined;
+  try {
+    const buffer = fs.readFileSync(filePath);
+    return isWindows ? readUtf16FileVersion(buffer) : readMachOCurrentVersion(buffer);
+  } catch {
+    return null;
+  }
+}
+
 function requiredNativeFiles(platformKey, dependencies) {
   const { ortVersion, genaiVersion } = dependencies;
   const ortMajor = ortVersion.split('.')[0];
@@ -159,7 +202,17 @@ function inspectNativeFile(filePath) {
       } catch {
         size = 0;
       }
-      return { size, linkTarget: path.basename(fs.readlinkSync(filePath)) };
+      // The versioned library the link stands in for is validated as its own entry, but only
+      // if the link really resolves to that sibling in this directory: a link into another
+      // directory, or through another file, could share its basename.
+      let escapes = false;
+      try {
+        const target = path.basename(fs.readlinkSync(filePath));
+        escapes = fs.realpathSync(filePath) !== path.join(fs.realpathSync(path.dirname(filePath)), target);
+      } catch {
+        escapes = false;
+      }
+      return { size, linkTarget: path.basename(fs.readlinkSync(filePath)), linkEscapes: escapes };
     }
     if (linkStat.isFile()) return { size: linkStat.size, linkTarget: null };
   } catch {
@@ -169,12 +222,15 @@ function inspectNativeFile(filePath) {
 }
 
 function nativeFileProblem(file, inspected) {
-  const { size, linkTarget, fileVersion } = inspected;
-  if (linkTarget && file.symlinkTo && linkTarget !== file.symlinkTo) return 'wrong-link';
+  const { size, linkTarget, linkEscapes, fileVersion } = inspected;
+  if (linkTarget && file.symlinkTo && (linkTarget !== file.symlinkTo || linkEscapes)) return 'wrong-link';
+  // A versioned library that is itself a link is never read, so whatever it points at would
+  // pass as the pinned build. Only the alias the payload is expected to link may be a link.
+  if (linkTarget && !file.symlinkTo && file.runtimeVersion) return 'wrong-link';
   if (size < file.minBytes) return size === 0 ? 'missing' : 'truncated';
   if (!file.runtimeVersion || fileVersion === undefined) return null;
-  // null: a Windows file was read and has no readable FileVersion. The SDK
-  // installer skips a name that exists, so an unproven DLL must not stay.
+  // null: a Windows file, or a macOS ONNX Runtime dylib, was read and has no readable
+  // version. The SDK installer skips a name that exists, so an unproven file must not stay.
   if (fileVersion === null) return 'unknown-version';
   if (!versionMatches(fileVersion, file.runtimeVersion)) return 'wrong-version';
   return null;
@@ -183,13 +239,15 @@ function nativeFileProblem(file, inspected) {
 function describeInvalidNativeFile(file) {
   if (file.reason === 'missing') return 'missing';
   if (file.reason === 'wrong-link') {
-    return `a symlink to ${file.linkTarget || 'nothing'}, not ${file.symlinkTo}`;
+    return file.symlinkTo
+      ? `a symlink to ${file.linkTarget || 'nothing'}, not ${file.symlinkTo}`
+      : `a symlink to ${file.linkTarget || 'nothing'}, not the library itself`;
   }
   if (file.reason === 'wrong-version') {
     return `version ${file.fileVersion}, not ${file.runtimeVersion}`;
   }
   if (file.reason === 'unknown-version') {
-    return `missing a readable FileVersion, expected ${file.runtimeVersion}`;
+    return `missing a readable ${file.versionSource || 'FileVersion'}, expected ${file.runtimeVersion}`;
   }
   return `only ${file.size} bytes`;
 }
@@ -203,11 +261,11 @@ function validateNativePayload(sdkRoot, platformKey) {
   for (const file of files) {
     const filePath = path.join(platformDir, file.name);
     const inspected = inspectNativeFile(filePath);
-    if (platformKey.startsWith('win32-') && file.runtimeVersion && inspected.size > 0 && !inspected.linkTarget) {
-      try {
-        inspected.fileVersion = readUtf16FileVersion(fs.readFileSync(filePath));
-      } catch {
-        inspected.fileVersion = null;
+    if (inspected.size > 0 && !inspected.linkTarget) {
+      const fileVersion = readNativeFileVersion(platformKey, file, filePath);
+      if (fileVersion !== undefined) {
+        inspected.fileVersion = fileVersion;
+        if (!platformKey.startsWith('win32-')) inspected.versionSource = 'Mach-O install-name version';
       }
     }
     const reason = nativeFileProblem(file, inspected);
@@ -240,12 +298,9 @@ function removeUnpinnedRuntimeFiles(sdkRoot) {
       if (!file.runtimeVersion) continue;
       const filePath = path.join(platformDir, file.name);
       const inspected = inspectNativeFile(filePath);
-      if (platformKey.startsWith('win32-') && inspected.size > 0 && !inspected.linkTarget) {
-        try {
-          inspected.fileVersion = readUtf16FileVersion(fs.readFileSync(filePath));
-        } catch {
-          inspected.fileVersion = null;
-        }
+      if (inspected.size > 0 && !inspected.linkTarget) {
+        const fileVersion = readNativeFileVersion(platformKey, file, filePath);
+        if (fileVersion !== undefined) inspected.fileVersion = fileVersion;
       }
       const reason = nativeFileProblem(file, inspected);
       if (!reason || reason === 'missing') continue;
@@ -261,6 +316,7 @@ module.exports = {
   describeInvalidNativeFile,
   platformKeyForTriple,
   readDependencies,
+  readMachOCurrentVersion,
   readUtf16FileVersion,
   removeUnpinnedRuntimeFiles,
   requiredNativeFiles,

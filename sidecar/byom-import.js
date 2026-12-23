@@ -178,12 +178,63 @@ export function isInsideRoot (cacheRoot, candidate) {
 }
 
 /**
+ * What a folder without `genai_config.json` most likely is, from its top-level listing only.
+ * Never touches disk. `onnx-genai` means the marker is present; the rest name a source Flint
+ * cannot import as it stands.
+ *
+ * @param {string[]} files
+ * @returns {'onnx-genai'|'gguf'|'hf-checkpoint'|'plain-onnx'|'unknown'}
+ */
+export function classifyModelSource (files) {
+  const names = (Array.isArray(files) ? files : []).map(f => path.basename(String(f)).toLowerCase());
+  // GGUF wins over the marker: Foundry Local cannot load it however the folder is labeled.
+  if (names.some(n => n.endsWith('.gguf'))) return 'gguf';
+  if (names.includes('genai_config.json')) return 'onnx-genai';
+  if (names.some(n => n.endsWith('.onnx'))) return 'plain-onnx';
+  if (names.some(n => n.endsWith('.safetensors') || /^pytorch_model.*\.bin$/.test(n))) return 'hf-checkpoint';
+  return 'unknown';
+}
+
+/**
+ * The shortest honest next step for each unsupported source. Only the ONNX Runtime GenAI
+ * model builder is named as a conversion path, because it is the one Foundry Local's own
+ * runtime is built from; whether it supports a given architecture is the user's to confirm.
+ *
+ * @param {ReturnType<typeof classifyModelSource>} kind
+ * @returns {string[]}
+ */
+export function conversionHints (kind) {
+  switch (kind) {
+    case 'gguf':
+      return [
+        'Foundry Local cannot load GGUF. A float16 or float32 GGUF can be converted with the ONNX Runtime GenAI model builder: pip install gguf, then python -m onnxruntime_genai.models.builder -m <model-name> -i <file.gguf> -o <output-folder> -p int4 -e cpu (the builder reads GGUF through the gguf package, which onnxruntime-genai does not install). The README of the builder describes only float16/float32 GGUF; a quantized one (Q4_K_M, Q8_0 and similar) should run in a llama.cpp-based tool (Llama on Windows, Ollama, LM Studio) instead.',
+      ];
+    case 'hf-checkpoint':
+      return [
+        'This is a Hugging Face checkpoint. Convert it with the ONNX Runtime GenAI model builder, then import the output folder: python -m onnxruntime_genai.models.builder -i <this-folder> -o <output-folder> -p int4 -e cpu (use -e cuda or -e dml for those providers).',
+        'Convert only checkpoints you trust: prefer .safetensors over pickled .bin files, leave hf_remote off, and build in a disposable VM or container, because loading a checkpoint runs code with your permissions.',
+        'The builder supports a fixed list of architectures; a conversion that fails on an unknown architecture cannot be fixed here.',
+      ];
+    case 'plain-onnx':
+      return [
+        'These .onnx files have no genai_config.json, so this is not an ONNX Runtime GenAI package (Transformers.js and Optimum exports look like this). Convert the original checkpoint with the GenAI model builder instead.',
+      ];
+    case 'unknown':
+      return [
+        'No GGUF, safetensors or ONNX files were found at the top of this folder. Pick the folder that holds the model files.',
+      ];
+    default:
+      return [];
+  }
+}
+
+/**
  * Decide whether a directory listing describes an importable ONNX model.
  *
  * Takes a plain listing rather than touching disk so the rules stay testable.
  *
  * @param {{ files: string[], dirName?: string, genaiConfig?: GenaiConfig|null, chatTemplate?: string|null }} input
- * @returns {{ ok: boolean, reasons: string[], warnings: string[], detected: object }}
+ * @returns {{ ok: boolean, reasons: string[], warnings: string[], hints: string[], detected: object }}
  */
 export function validateModelFolder (input) {
   const files = Array.isArray(input?.files) ? input.files.map(f => String(f)) : [];
@@ -193,6 +244,7 @@ export function validateModelFolder (input) {
 
   if (files.length === 0) reasons.push('The folder is empty.');
 
+  const sourceKind = classifyModelSource(files);
   if (!base.has('genai_config.json')) {
     reasons.push(
       'No genai_config.json found. Foundry Local runs onnxruntime-genai models; ' +
@@ -273,6 +325,8 @@ export function validateModelFolder (input) {
       promptTemplate: template ? { ...template } : null,
       task: embedding ? 'embeddings' : null,
       fileCount: files.length,
+      sourceKind,
     },
+    hints: reasons.length > 0 ? conversionHints(sourceKind) : [],
   };
 }

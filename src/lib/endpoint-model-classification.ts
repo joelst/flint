@@ -1,9 +1,10 @@
 // Re-exported from the sidecar's Node-free classification module (mirrors how
 // `prompt-template.js` is shared) so the two independent call sites -- the sidecar's
 // `getSTTModels` IPC query and this frontend classifier -- can never drift apart.
-import { looksLikeSpeech } from '../../sidecar/model-classification.js';
+import { looksLikeReranker, looksLikeSpeech, modelTaskKind } from '../../sidecar/model-classification.js';
 
-export type EndpointModelKind = 'embed' | 'speech' | 'chat';
+/** `rank` and `decision` are the SDK's non-generative one-shot sessions, not chat. */
+export type EndpointModelKind = 'embed' | 'speech' | 'chat' | 'rank' | 'decision';
 export type EndpointModelClassifier = (
   id: string,
   parent: string | null,
@@ -44,6 +45,10 @@ export function endpointModelKind(model: EndpointCatalogModel): EndpointModelKin
     model.capabilities || model.info?.capabilities || '',
   ).toLowerCase();
 
+  // Declared task metadata is authoritative for the one-shot sessions, so it is read before
+  // any name heuristic can claim the model as an embedding or speech model.
+  const declared = modelTaskKind(task, capabilityTokens(capabilities));
+  if (declared) return declared;
   if (task.includes('embedding') || capabilities.includes('embedding') || names.some(looksLikeEmbedding)) {
     return 'embed';
   }
@@ -65,7 +70,18 @@ export function endpointModelKind(model: EndpointCatalogModel): EndpointModelKin
   ) {
     return 'chat';
   }
+  if (!task && names.some(looksLikeReranker)) return 'rank';
   return null;
+}
+
+/**
+ * Whether a model can be offered where a chat model is expected (starter recommendations,
+ * pickers). Unknown stays chat-capable, matching the chat picker; speech, embedding, ranking
+ * and decision models are not.
+ */
+export function isChatCapableModel(model: EndpointCatalogModel): boolean {
+  const kind = endpointModelKind(model);
+  return kind === null || kind === 'chat';
 }
 
 export function buildEndpointModelClassifier(

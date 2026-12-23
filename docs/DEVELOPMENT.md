@@ -16,6 +16,8 @@ For signed release pipeline setup, see [RELEASE.md](./RELEASE.md).
 
 `npm install` runs the Foundry Local SDK install script, which downloads the ONNX Runtime / ORT-GenAI libraries into `node_modules/foundry-local-sdk/prebuilds/<platform>/`, next to the `foundry_local` native the package itself ships. Release builds also run `npm run ensure:foundry` so missing native assets fail before packaging. In CI, `npm run ci:deps` restores `runtime/foundry-native-cache` into that directory before the install script runs; the cache records the SDK and runtime versions it was saved from and a restore that does not match them is refused.
 
+`npm ci --ignore-scripts` skips that download, and `npm ci` replaces `node_modules`, discarding any native payload already in `node_modules/foundry-local-sdk/prebuilds/`. After either, run `npm run ensure:foundry` to restore it. On macOS the check also reads the ONNX Runtime dylib's Mach-O install-name version, so a payload left from an older SDK is rejected rather than reused.
+
 ### Bundled Node runtime (Spike A)
 
 End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node`), so PATH Node is not required when the package is complete.

@@ -197,6 +197,10 @@ export default defineConfig(() => ({
         'scripts/verify-ipc-contracts.cjs',
         'scripts/verify-markdown-links.cjs',
         'scripts/stage-koffi-native.cjs',
+        'sidecar/non-generative-requests.js',
+        'src/lib/non-generative-try-it.ts',
+        'src/lib/request-snippets.ts',
+        'src/lib/integrations.ts',
       ],
       // Set just below the level the included files actually achieve, so the
       // gate catches regressions instead of rubber-stamping them. Raise these

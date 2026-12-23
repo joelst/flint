@@ -56,6 +56,8 @@ export const IPC_COMMAND_DEADLINES_MS: Record<SidecarCommandName, number | null>
   chatCompletion: null,
   transcribeAudio: null,
   embedTexts: null,
+  rankCandidates: null,
+  decide: null,
   cancelChatRequest: null,
 };
 

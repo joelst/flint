@@ -1,0 +1,112 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  buildDecisionFromForm,
+  buildRankingFromForm,
+  DEFAULT_DECISION_QUESTIONS,
+  parseCandidateLines,
+  parseOptionalJson,
+  rankingRows,
+  tryItAvailability,
+} from './non-generative-try-it';
+import { decisionPayloadError } from '../../sidecar/non-generative-requests.js';
+
+describe('tryItAvailability', () => {
+  it('offers nothing for chat, embedding or unlabeled models', () => {
+    expect(tryItAvailability({ task: 'chat-completion', isCached: true })).toEqual({ kind: null, disabledReason: null });
+    expect(tryItAvailability({ isCached: true })).toEqual({ kind: null, disabledReason: null });
+  });
+
+  it('enables a cached model that declares an SDK 2.5.0 task, read from task or info.task', () => {
+    expect(tryItAvailability({ task: 'ranking', isCached: true })).toEqual({ kind: 'rank', disabledReason: null });
+    expect(tryItAvailability({ info: { task: 'Decision' }, isCached: true }))
+      .toEqual({ kind: 'decision', disabledReason: null });
+  });
+
+  it('refuses a model that is not downloaded rather than starting a download', () => {
+    const result = tryItAvailability({ task: 'ranking', isCached: false });
+    expect(result.kind).toBe('rank');
+    expect(result.disabledReason).toMatch(/Download this model first/);
+    expect(tryItAvailability({ task: 'ranking' }).disabledReason).toMatch(/Download/);
+  });
+
+  it('explains legacy task names instead of running them, whatever the cache state', () => {
+    const rank = tryItAvailability({ task: 'text-ranking', isCached: true });
+    expect(rank.kind).toBe('rank');
+    expect(rank.disabledReason).toMatch(/'text-ranking'.*SDK 2\.5\.0.*'ranking'/);
+    const decision = tryItAvailability({ task: 'typed-decision', isCached: true });
+    expect(decision.kind).toBe('decision');
+    expect(decision.disabledReason).toMatch(/'decision'/);
+  });
+
+  it('is unavailable while a benchmark holds the pool', () => {
+    expect(tryItAvailability({ task: 'decision', isCached: true }, { benchmarkActive: true }).disabledReason)
+      .toMatch(/benchmark/);
+  });
+});
+
+describe('form parsing', () => {
+  it('splits candidates by line and drops blanks', () => {
+    expect(parseCandidateLines(' a \r\n\n b\n  \nc')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('treats blank optional JSON as absent and reports malformed JSON by field', () => {
+    expect(parseOptionalJson('  ', 'Context')).toEqual({ ok: true, value: undefined });
+    expect(parseOptionalJson('{"a":1}', 'Context')).toEqual({ ok: true, value: { a: 1 } });
+    const bad = parseOptionalJson('{nope', 'Context');
+    expect(bad.ok).toBe(false);
+    expect(!bad.ok && bad.error).toMatch(/^Context is not valid JSON/);
+  });
+
+  it('builds a ranking request, omitting empty optional parts', () => {
+    expect(buildRankingFromForm({ question: ' ', candidates: 'x\ny', context: '' }))
+      .toEqual({ ok: true, value: { answers: ['x', 'y'] } });
+    expect(buildRankingFromForm({ question: 'q?', candidates: 'x', context: '["doc"]' }))
+      .toEqual({ ok: true, value: { answers: ['x'], question: 'q?', context: ['doc'] } });
+    expect(buildRankingFromForm({ question: '', candidates: 'x', context: '{' }).ok).toBe(false);
+  });
+
+  it('requires decision questions and accepts the bundled example', () => {
+    expect(buildDecisionFromForm({ questions: '', state: '' })).toEqual({ ok: false, error: 'Questions are required.' });
+    expect(buildDecisionFromForm({ questions: '{', state: '' }).ok).toBe(false);
+    expect(buildDecisionFromForm({ questions: '{}', state: 'nope' }).ok).toBe(false);
+    const example = buildDecisionFromForm({ questions: DEFAULT_DECISION_QUESTIONS, state: '{"ticket":"printer jam"}' });
+    expect(example.ok).toBe(true);
+    // The shipped example must satisfy the same rules the sidecar enforces.
+    expect(example.ok && decisionPayloadError(example.value)).toBeNull();
+  });
+});
+
+describe('rankingRows', () => {
+  it('orders by rank and formats probabilities as bounded percentages', () => {
+    const rows = rankingRows({
+      ranked: [
+        { rank: 2, id: 'b', index: 1, candidate: 'b', prob: 0.1234 },
+        { rank: 1, id: 'a', index: 0, candidate: 'a', prob: 0.9 },
+        { rank: 3, id: 'c', index: 2, candidate: 'c', prob: 7 },
+        { rank: 4, id: 'd', index: 3, candidate: 'd', prob: Number.NaN },
+      ],
+    });
+    expect(rows.map((row) => row.candidate)).toEqual(['a', 'b', 'c', 'd']);
+    expect(rows.map((row) => row.percent)).toEqual(['90.0%', '12.3%', '100.0%', '0.0%']);
+  });
+
+  it('tolerates a missing result', () => {
+    expect(rankingRows(null)).toEqual([]);
+    expect(rankingRows({} as never)).toEqual([]);
+  });
+});
+
+describe('Try it panel markup', () => {
+  const source = readFileSync(join(process.cwd(), 'src', 'lib', 'NonGenerativeTryIt.svelte'), 'utf8');
+
+  it('announces both failures and results to a screen reader', () => {
+    expect(source).toContain('class="notice try-it-error" role="alert"');
+    // The live region wraps the result and is always in the DOM, so a later result is announced.
+    const region = source.indexOf('role="status" aria-live="polite"');
+    expect(region).toBeGreaterThan(-1);
+    expect(source.indexOf('{#if rankResult}')).toBeGreaterThan(region);
+    expect(source.indexOf('{#if decisionResult}')).toBeGreaterThan(region);
+  });
+});

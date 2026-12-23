@@ -26,9 +26,17 @@ import { normalizeTextPartsForLegacyClient, selectChatTransport } from './chat-t
 import { unsupportedFrequencyPenaltyMessage } from './chat-parameter-policy.js';
 import {
   createSessionChatClient,
+  createSessionDecisionClient,
   createSessionEmbeddingClient,
+  createSessionRankingClient,
   normalizeChatPenalty,
 } from './session-clients.js';
+import {
+  buildDecisionRequest,
+  buildRankingRequest,
+  decisionPayloadError,
+  rankingPayloadError,
+} from './non-generative-requests.js';
 import { assertWavBuffer } from './audio-format.js';
 import { createGateway } from './gateway.js';
 import { formatPublicEndpoint } from './gateway-http.js';
@@ -88,6 +96,7 @@ import {
 } from './wsl-config.js';
 import {
   selectEvictions,
+  executeEvictionPlan,
   normalizeEvictionConfig,
   normalizePriority,
   describeEviction,
@@ -179,7 +188,7 @@ const BENCHMARK_EXCLUSIVE_DRAIN_MS = Number.isFinite(parsedBenchmarkExclusiveDra
 // reload — this process outlives the webview, and the new page's in-memory counter does
 // not), and a new download is rejected for as long as the lease is held.
 const BENCHMARK_DRAIN_COMMANDS = new Set([
-  'gatewayRequest', 'chatCompletion', 'transcribeAudio', 'embedTexts',
+  'gatewayRequest', 'chatCompletion', 'transcribeAudio', 'embedTexts', 'rankCandidates', 'decide',
   'load', 'unload', 'deleteModel', 'startService',
 ]);
 
@@ -237,6 +246,7 @@ const KNOWN_COMMANDS = new Set([
   'init', 'setLogLevel', 'startService', 'stopService', 'stopAndUnload', 'shutdownRuntime', 'getStatus',
   'listModels', 'download', 'load', 'unload', 'deleteModel', 'getEndpoint',
   'chatCompletion', 'cancelDownload', 'cancelChatRequest', 'transcribeAudio', 'embedTexts',
+  'rankCandidates', 'decide',
   'getEps', 'ensureAccelerators', 'getVisionModels', 'getSTTModels',
   'poolStatus', 'getAccessLog', 'getHealthRing',
   'getCacheInventory',
@@ -273,6 +283,8 @@ const FIELD_TYPES = {
   cancelChatRequest: { requestId: 'number' },
   transcribeAudio:   { audioBase64: 'string', mimeType: 'non-empty-string', fileName: 'non-empty-string', model: 'non-empty-string', language: 'non-empty-string' },
   embedTexts:        { model: 'non-empty-string', inputs: 'array' },
+  rankCandidates:    { model: 'non-empty-string', answers: 'array', question: 'string', temperature: 'number' },
+  decide:            { model: 'non-empty-string', temperature: 'number' },
   ensureAccelerators: { rebuildBroken: 'boolean' },
   inspectModelFolder: { folderPath: 'non-empty-string' },
   importModelFolder: { folderPath: 'non-empty-string', name: 'non-empty-string' },
@@ -321,6 +333,8 @@ const COMMAND_SCHEMA = {
   cancelChatRequest:  { required: ['requestId'], optional: [] },
   transcribeAudio:    { required: ['audioBase64', 'mimeType', 'fileName', 'model', 'language'], optional: ['temperature', 'preferredEp'] },
   embedTexts:         { required: ['model', 'inputs'], optional: [] },
+  rankCandidates:     { required: ['model', 'answers'], optional: ['question', 'context', 'temperature'] },
+  decide:             { required: ['model', 'questions'], optional: ['state', 'temperature'] },
   getEps:             { required: [], optional: [] },
   ensureAccelerators: { required: [], optional: ['rebuildBroken'] },
   getVisionModels:    { required: [], optional: [] },
@@ -349,7 +363,7 @@ const COMMAND_SCHEMA = {
 // ("Cannot read properties of null (reading 'catalog')").
 const NEEDS_INIT = new Set([
   'listModels', 'download', 'load', 'unload', 'deleteModel', 'chatCompletion',
-  'transcribeAudio', 'embedTexts', 'getVisionModels', 'getSTTModels', 'startService',
+  'transcribeAudio', 'embedTexts', 'rankCandidates', 'decide', 'getVisionModels', 'getSTTModels', 'startService',
   'getEps', 'ensureAccelerators', 'inspectModelFolder', 'importModelFolder',
   'linkModelFolder', 'getModelTemplate', 'setModelTemplate',
 ]);
@@ -605,6 +619,14 @@ function validateCommand(cmd, payload) {
         || Array.isArray(payload.promptTemplate)) {
       return `Command "${cmd}" field "promptTemplate" must be an object`;
     }
+  }
+  if (cmd === 'rankCandidates') {
+    const error = rankingPayloadError(payload);
+    if (error) return `Command "rankCandidates" ${error}`;
+  }
+  if (cmd === 'decide') {
+    const error = decisionPayloadError(payload);
+    if (error) return `Command "decide" ${error}`;
   }
   if (cmd === 'embedTexts') {
     const inputs = payload.inputs;
@@ -1044,6 +1066,8 @@ let pendingAdmissions = 0;
  *   memory is spent rather than after
  * @param {string} [options.excludeAlias] an alias whose slot is about to be freed, so the
  *   planner sees the pool as it will be rather than as it is
+ * @param {() => boolean} [options.proceed] asked before each unload; false stops the sweep,
+ *   so a caller that left while an earlier unload ran does not cost the next one
  */
 async function runEvictionSweep (options = {}) {
   return withSweepLock(() => runEvictionSweepLocked(options));
@@ -1058,16 +1082,16 @@ async function runEvictionSweepLocked (options = {}) {
     ? poolEntriesForEviction().filter(e => e.alias !== options.excludeAlias)
     : poolEntriesForEviction();
   const plan = selectEvictions(entries, evictionConfig, Date.now(), { ...options, admitting });
-  const done = [];
-  for (const item of plan) {
+  return executeEvictionPlan(plan, {
     // Re-check under the current state: sweeps are async, and a request may have arrived
     // for this model since the plan was drawn up. Use the derived count so requests still
-    // booked under a non-resident key (gateway autoload) are respected here too.
-    if (inFlightFor(item.alias) > 0) continue;
-    // Priorities can change mid-sweep too, and a model the user just pinned must survive
-    // the plan that was drawn before the pin.
-    if (normalizePriority(modelPriorities.get(item.alias)) === 'pinned') continue;
-    const unload = trySerializeModelOperation(
+    // booked under a non-resident key (gateway autoload) are respected here too. Priorities
+    // can change mid-sweep too, and a model the user just pinned must survive the plan that
+    // was drawn before the pin.
+    skip: (item) => inFlightFor(item.alias) > 0
+      || normalizePriority(modelPriorities.get(item.alias)) === 'pinned',
+    proceed: options.proceed,
+    unload: (item) => trySerializeModelOperation(
       item.alias,
       ['residency'],
       async () => {
@@ -1077,14 +1101,12 @@ async function runEvictionSweepLocked (options = {}) {
         );
         return fenced?.result === true;
       },
-    );
-    if (unload && await unload) {
+    ),
+    onEvicted: (item) => {
       log('info', describeEviction(item, evictionConfig));
       audit('evict', { alias: item.alias, reason: item.reason });
-      done.push(item);
-    }
-  }
-  return done;
+    },
+  });
 }
 
 /**
@@ -1093,8 +1115,13 @@ async function runEvictionSweepLocked (options = {}) {
  * Returns a `release()` the caller must invoke once the load settles. Throws when the cap
  * cannot be honoured — an unload that failed leaves its model resident, and loading anyway is
  * exactly the memory overcommit the pre-load sweep exists to prevent.
+ *
+ * `isWanted`, when given, is checked once the sweep lock is held and before anything is
+ * unloaded, before each further unload the sweep plans, and again after the sweep, before a
+ * swap gives up the resident variant. A caller that leaves while an unload is running still
+ * costs that one unload, which cannot be cancelled, but no further eviction, swap or load.
  */
-async function admitModel (alias, replacement = null) {
+async function admitModel (alias, replacement = null, isWanted = null) {
   await withSweepLock(async () => {
     pendingAdmissions += 1;
     try {
@@ -1102,6 +1129,7 @@ async function admitModel (alias, replacement = null) {
       // legal, but does not unload yet: if admission then fails the caller would be left
       // with a failed load *and* no working model.
       if (replacement) await replacement.precheck();
+      assertStillWanted(isWanted);
       try {
         // Free room before committing memory rather than after. Counting this load against the
         // cap is the difference between staying under the limit and briefly exceeding it, which
@@ -1111,10 +1139,14 @@ async function admitModel (alias, replacement = null) {
         await runEvictionSweepLocked({
           admitting: pendingAdmissions,
           excludeAlias: replacement ? alias : undefined,
+          proceed: () => isStillWanted(isWanted),
         });
       } catch (e) {
         log('warn', `Eviction before load failed: ${e?.message || e}`);
       }
+      // The sweep can take as long as a native unload, and a swap would give up the resident
+      // variant next. Check outside the try above, whose failures are deliberately not fatal.
+      assertStillWanted(isWanted);
       if (evictionConfig.maxResidentEnabled) {
         const resident = [...pool.keys()].filter(a => a !== alias).length;
         if (resident + pendingAdmissions > evictionConfig.maxResident) {
@@ -2404,15 +2436,53 @@ function setModelTemplate(name, promptTemplate) {
 }
 
 /**
+ * The variant id of `alias` when the runtime confirms it is loaded in the pool, else null.
+ * An unreadable state counts as not loaded: callers use this to decide whether forwarding is
+ * safe, so it must fail closed.
+ *
+ * @param {string} alias
+ * @param {string} [variantId] when set, a resident entry for another variant does not match
+ * @returns {Promise<string|null>}
+ */
+async function confirmedResidentVariantId(alias, variantId) {
+  const entry = pool.get(alias);
+  if (!entry?.catModel || (variantId && entry.variantId !== variantId)) return null;
+  let loaded;
+  try {
+    loaded = typeof entry.catModel.isLoaded === 'function'
+      ? await entry.catModel.isLoaded()
+      : entry.catModel.isLoaded;
+  } catch (error) {
+    log('warn', `Could not verify local model residency for ${alias}: ${error?.message ?? error}`);
+    return null;
+  }
+  return loaded === true ? entry.variantId : null;
+}
+
+/**
  * Load `alias` (optionally a specific variant) under its residency scope.
  *
  * `requireCached` is for loads that act on an earlier catalog resolution, such as gateway
  * autoload: the resolution may predate a deletion that finished while this load waited for the
  * scope, and loading an uncached build would re-download what the user just deleted.
+ *
+ * `requireTask` is for one-shot sessions (`ranking`, `decision`): a build whose catalog task is
+ * not exactly that name could never serve the session, so it is refused before admission can
+ * evict a resident model to make room for it, and before a pooled build the runtime unloaded is
+ * loaded again. A model that is already resident is not checked, because nothing is loaded for it.
+ *
+ * `isWanted` is for a load made for a waiting client (a gateway request): admission checks it
+ * once it holds the eviction lock, before anything is unloaded, and again before loading, so a
+ * client that left while this load queued costs neither an eviction nor a load.
+ *
+ * @param {string} alias
+ * @param {string} [variantId]
+ * @param {((progress: unknown) => void)} [onCatalogProgress]
+ * @param {{ requireCached?: boolean, requireTask?: 'ranking'|'decision', isWanted?: (() => boolean)|null }} [options]
  */
-function ensureModel(alias, variantId, onCatalogProgress, { requireCached = false } = {}) {
+function ensureModel(alias, variantId, onCatalogProgress, { requireCached = false, requireTask = null, isWanted = null } = {}) {
   return serializeModelOperation(alias, ['residency'], async ({ waited, previousResult }) => {
-      const result = await ensureModelLocked(alias, variantId, onCatalogProgress, requireCached);
+      const result = await ensureModelLocked(alias, variantId, onCatalogProgress, requireCached, requireTask, isWanted);
       if (waited && result.loadedNow !== true) {
         // A preceding request may have loaded or reloaded this model while this request waited.
         // Only a preceding known-warm result remains warm; the other cases are unknowable from
@@ -2426,7 +2496,29 @@ function ensureModel(alias, variantId, onCatalogProgress, { requireCached = fals
   });
 }
 
-async function ensureModelLocked(alias, variantId, onCatalogProgress, requireCached = false) {
+function assertModelTask(target, label, requireTask) {
+  const task = typeof target?.info?.task === 'string' ? target.info.task.toLowerCase() : '';
+  if (task !== requireTask) {
+    throw Object.assign(
+      new Error(`${label} has task '${task || 'unknown'}'; this request needs a '${requireTask}' model.`),
+      { code: 'MODEL_TASK_MISMATCH' },
+    );
+  }
+}
+
+function isStillWanted(isWanted) {
+  try {
+    return typeof isWanted === 'function' ? isWanted() !== false : true;
+  } catch {
+    return true;
+  }
+}
+
+function assertStillWanted(isWanted) {
+  if (!isStillWanted(isWanted)) throw new Error('No client is waiting for this model any more.');
+}
+
+async function ensureModelLocked(alias, variantId, onCatalogProgress, requireCached = false, requireTask = null, isWanted = null) {
   const existing = pool.get(alias);
   let switchingVariant = false;
   let releaseReplacementFence = null;
@@ -2455,6 +2547,9 @@ async function ensureModelLocked(alias, variantId, onCatalogProgress, requireCac
         if (requireCached && !isCachedModel(existing.catModel)) {
           throw new Error(`${variantId || alias} is not in the local cache; refusing to load it.`);
         }
+        if (requireTask) assertModelTask(existing.catModel, variantId || alias, requireTask);
+        // The state read above may have taken a while; a caller that left meanwhile gets no load.
+        assertStillWanted(isWanted);
         await loadModelWithDiagnostic(existing.catModel);
         log('info', `Model ${alias} reloaded after runtime eviction`);
       }
@@ -2488,11 +2583,16 @@ async function ensureModelLocked(alias, variantId, onCatalogProgress, requireCac
   // Validate before admission, which may unload the resident variant this load replaces.
   // Deletion holds this alias's residency scope, so the build cannot vanish before the load.
   let build = null;
-  if (requireCached) {
+  if (requireCached || requireTask) {
     build = await lookUpBuild();
-    if (!isCachedModel(variantId ? build.variant : build.catModel)) {
-      throw new Error(`${variantId || alias} is not in the local cache; refusing to load it.`);
+    const target = variantId ? build.variant : build.catModel;
+    if (requireCached && !isCachedModel(target)) {
+      throw new Error(
+        `${variantId || alias} is not in the local cache; refusing to load it.`
+        + (variantId ? '' : ' The build Foundry selects for this device is not downloaded, although another build of the model may be. Download that build in Models.'),
+      );
     }
+    if (requireTask) assertModelTask(target, variantId || alias, requireTask);
   }
   // Reserve a slot (freeing room first) and hold it until the load settles, so a concurrent
   // load of a different alias cannot admit itself against the same free capacity. A variant
@@ -2530,8 +2630,10 @@ async function ensureModelLocked(alias, variantId, onCatalogProgress, requireCac
       releaseReplacementFence?.();
       releaseReplacementFence = null;
     },
-  } : null);
+  } : null, isWanted);
   try {
+    // Eviction may have taken a while; a caller that left meanwhile gets no load.
+    assertStillWanted(isWanted);
     const { catModel, variant } = build ?? await lookUpBuild();
     if (variantId) {
       const fileSizeMb = variant.info?.fileSizeMb;
@@ -3463,6 +3565,15 @@ rl.on('line', async (line) => {
       });
       return;
     }
+    // The benchmark never ranks or decides either. Refused before admission so it cannot
+    // load a model or hold a lease while the run measures latency on a drained pool.
+    if (benchmarkExclusive && (cmd === 'rankCandidates' || cmd === 'decide')) {
+      reply({
+        error: 'A benchmark run is active — stop it before running a ranking or decision model.',
+        certainty: 'cancelled',
+      });
+      return;
+    }
     if (isDrainCommand) {
       // Fence synchronously, before waiting for the service-transition lock. Otherwise commands
       // arriving while shutdown is queued could still be admitted behind it.
@@ -4080,24 +4191,18 @@ rl.on('line', async (line) => {
             // still needs to autoload its model must be allowed to finish -- rejecting it here
             // would abort work the fence is supposed to let complete, not the new work it exists
             // to block.
-            load: async (alias, variantId) => {
-              return (await ensureModel(alias, variantId, undefined, { requireCached: true }))
-                ?.variantId ?? null;
+            //
+            // `requireTask` is set only for the ranking and decision routes, whose native
+            // handlers load a model themselves: the task is checked before admission can evict
+            // anything, and the result is confirmed against the runtime rather than trusted,
+            // because forwarding to a model that is not resident would let Foundry load it
+            // outside the pool.
+            load: async (alias, variantId, { requireTask = null, isWanted = null } = {}) => {
+              const entry = await ensureModel(alias, variantId, undefined, { requireCached: true, requireTask, isWanted });
+              if (!requireTask) return entry?.variantId ?? null;
+              return await confirmedResidentVariantId(alias, variantId);
             },
-            getLoadedModel: async (alias, variantId) => {
-              const entry = pool.get(alias);
-              if (!entry?.catModel || (variantId && entry.variantId !== variantId)) return null;
-              let loaded;
-              try {
-                loaded = typeof entry.catModel.isLoaded === 'function'
-                  ? await entry.catModel.isLoaded()
-                  : entry.catModel.isLoaded;
-              } catch (error) {
-                log('warn', `Could not verify local model residency for ${alias}: ${error?.message ?? error}`);
-                return null;
-              }
-              return loaded === true ? entry.variantId : null;
-            },
+            getLoadedModel: confirmedResidentVariantId,
             serveLocal: serveLocalGatewayChat,
             serveLocalEmbeddings: serveLocalGatewayEmbeddings,
             listLocalModels: listLocalGatewayModels,
@@ -5056,6 +5161,61 @@ rl.on('line', async (line) => {
           tokensOut: null,
           source: 'ipc',
           ok: embedOk,
+        });
+      }
+    } else if (cmd === 'rankCandidates' || cmd === 'decide') {
+      const isRank = cmd === 'rankCandidates';
+      const modelAlias = payload.model;
+      const nonGenerativeTs = Date.now();
+      let nonGenerativeOk = false;
+      const nonGenerativeBooking = noteActivity(modelAlias, 'start');
+      if (!nonGenerativeBooking) {
+        throw new Error(`Cannot use ${modelAlias} while it is being unloaded or deleted. Retry shortly.`);
+      }
+      // The lease and the access-log entry cover native settlement and session disposal,
+      // which both happen inside the client before it resolves or rejects.
+      try {
+        const sdkModule = await getFoundrySdkModule();
+        const sessionClass = isRank ? 'RankingSession' : 'DecisionSession';
+        // Check the runtime before loading anything: a missing session class must not cost a
+        // model load or evict another model.
+        if (typeof sdkModule?.[sessionClass] !== 'function') {
+          throw new Error(
+            `The installed Foundry Local runtime has no ${sessionClass}; SDK 2.5.0 or newer is required.`,
+          );
+        }
+        const poolEntry = await ensureModel(modelAlias, undefined, undefined, {
+          requireCached: true,
+          requireTask: isRank ? 'ranking' : 'decision',
+        });
+        const client = isRank
+          ? createSessionRankingClient(poolEntry.catModel, sdkModule)
+          : createSessionDecisionClient(poolEntry.catModel, sdkModule);
+        if (!client) {
+          throw new Error(
+            `The installed Foundry Local runtime has no ${sessionClass}; SDK 2.5.0 or newer is required.`,
+          );
+        }
+        const result = isRank
+          ? await client.rank(buildRankingRequest(payload))
+          : await client.decide(buildDecisionRequest(payload));
+        nonGenerativeOk = true;
+        audit(cmd, {
+          alias: modelAlias,
+          count: isRank ? payload.answers.length : Object.keys(payload.questions).length,
+        });
+        reply({ ok: true, result });
+      } finally {
+        noteActivity(modelAlias, 'end', nonGenerativeBooking);
+        appendAccessLog({
+          ts: nonGenerativeTs,
+          type: isRank ? 'rank' : 'decision',
+          modelAlias,
+          durationMs: Date.now() - nonGenerativeTs,
+          tokensIn: null,
+          tokensOut: null,
+          source: 'ipc',
+          ok: nonGenerativeOk,
         });
       }
     } else if (cmd === 'getEps') {

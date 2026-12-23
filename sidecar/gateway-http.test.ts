@@ -246,6 +246,13 @@ describe('rewriteModelName', () => {
     expect(rewriteModelName('{"model":"a"}', '   ')).toBe(null);
     expect(rewriteModelName(null as any, 'a')).toBe(null);
   });
+
+  it('returns null instead of throwing when a body that parses is too deeply nested to write back', () => {
+    const depth = 200000;
+    const body = `{"model":"a","extra":${'['.repeat(depth)}${']'.repeat(depth)}}`;
+    expect(() => JSON.stringify(JSON.parse(body))).toThrow(RangeError);
+    expect(rewriteModelName(body, 'b')).toBe(null);
+  });
 });
 
 describe('rewriteStatusEndpoints', () => {

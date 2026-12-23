@@ -1,6 +1,7 @@
 // Predefined realistic personas / system prompts for Flint.
 // These can be chosen quickly from the chat UI dropdown.
 // They are designed to be useful with local models of varying sizes and capabilities.
+import { modelTaskKind } from '../../sidecar/model-classification.js';
 
 export interface Persona {
   id: string;
@@ -92,6 +93,10 @@ export function getModelTags(alias: string, info?: any): string[] {
   if (/speech|stt|asr|whisper|audio/.test(combined)) tags.add('audio');
   if (/reason|math|analysis|deepseek|phi/.test(combined)) tags.add('reasoning');
   if (/embed/.test(combined)) tags.add('embedding');
+  // One-shot session tasks: `ranking` (SDK 2.5.0; `text-ranking` before) and `decision`
+  // (`typed-decision` before). These are not chat models, so they get no 'general' fallback.
+  if (modelTaskKind(info?.task, info?.capabilities) === 'rank') tags.add('ranking');
+  if (modelTaskKind(info?.task, info?.capabilities) === 'decision') tags.add('decision');
   if (tags.size === 0) tags.add('general');
 
   return Array.from(tags);

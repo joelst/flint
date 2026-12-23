@@ -10,6 +10,7 @@ const require = createRequire(import.meta.url);
 const {
   describeInvalidNativeFile,
   platformKeyForTriple,
+  readMachOCurrentVersion,
   readUtf16FileVersion,
   removeUnpinnedRuntimeFiles,
   requiredNativeFiles,
@@ -26,8 +27,32 @@ function fileVersionBytes(version, minBytes) {
   return buffer;
 }
 
-/** A fixture file: runtime files carry their pinned FileVersion, like the real DLLs. */
-function pinnedBody(file) {
+/** A minimal 64-bit Mach-O whose LC_ID_DYLIB carries `version` as its current version. */
+function machODylib(version, minBytes) {
+  const [major, minor, patch] = version.split('.').map(Number);
+  const name = Buffer.from('@rpath/libonnxruntime.1.dylib\0');
+  const commandSize = Math.ceil((24 + name.length) / 8) * 8;
+  const buffer = Buffer.alloc(Math.max(minBytes, 32 + commandSize));
+  buffer.writeUInt32LE(0xfeedfacf, 0);
+  buffer.writeUInt32LE(2, 16);
+  buffer.writeUInt32LE(commandSize + 8, 20);
+  // A leading unrelated command proves the reader walks the load-command list.
+  buffer.writeUInt32LE(0x1b, 32);
+  buffer.writeUInt32LE(8, 36);
+  const at = 40;
+  buffer.writeUInt32LE(0xd, at);
+  buffer.writeUInt32LE(commandSize, at + 4);
+  buffer.writeUInt32LE(24, at + 8);
+  buffer.writeUInt32LE(((major << 16) | (minor << 8) | patch) >>> 0, at + 16);
+  name.copy(buffer, at + 24);
+  return buffer;
+}
+
+/** A fixture file: runtime files carry their pinned version, like the real libraries. */
+function pinnedBody(file, platformKey) {
+  if (platformKey === 'darwin-arm64' && /^libonnxruntime(?:\.\d+)?\.dylib$/.test(file.name)) {
+    return machODylib(file.runtimeVersion, file.minBytes);
+  }
   return file.runtimeVersion
     ? fileVersionBytes(`${file.runtimeVersion}.0`, file.minBytes)
     : Buffer.alloc(file.minBytes);
@@ -46,7 +71,7 @@ function makeSdk(platformKey, omitted = null) {
   mkdirSync(platformDir, { recursive: true });
   for (const file of requiredNativeFiles(platformKey, dependencies)) {
     if (file.name !== omitted) {
-      writeFileSync(join(platformDir, file.name), pinnedBody(file));
+      writeFileSync(join(platformDir, file.name), pinnedBody(file, platformKey));
     }
   }
   return sdkRoot;
@@ -110,6 +135,62 @@ describe('Foundry native payload manifest', () => {
     );
   });
 
+  it('rejects a macOS ONNX Runtime alias whose link leaves the payload directory', () => {
+    const sdkRoot = makeSdk('darwin-arm64');
+    const platformDir = join(sdkRoot, 'prebuilds', 'darwin-arm64');
+    const outside = join(sdkRoot, 'elsewhere');
+    mkdirSync(outside, { recursive: true });
+    // Same basename as the expected target, but not the file validated in this directory.
+    writeFileSync(join(outside, 'libonnxruntime.1.dylib'), Buffer.alloc(1_000_000));
+    const alias = join(platformDir, 'libonnxruntime.dylib');
+    rmSync(alias);
+    try {
+      symlinkSync(join('..', '..', 'elsewhere', 'libonnxruntime.1.dylib'), alias);
+    } catch (error) {
+      if (error && (error.code === 'EPERM' || error.code === 'ENOTSUP')) return;
+      throw error;
+    }
+
+    const invalid = validateNativePayload(sdkRoot, 'darwin-arm64').invalid;
+    expect(invalid.map((file) => file.name)).toEqual(['libonnxruntime.dylib']);
+    expect(invalid[0].reason).toBe('wrong-link');
+  });
+
+  it('rejects a versioned macOS ONNX Runtime library that is itself a symlink, because its version is never read', () => {
+    const sdkRoot = makeSdk('darwin-arm64');
+    const platformDir = join(sdkRoot, 'prebuilds', 'darwin-arm64');
+    const versioned = join(platformDir, 'libonnxruntime.1.dylib');
+    // A same-directory file of unknown version stands in for the pinned library.
+    writeFileSync(join(platformDir, 'libonnxruntime.other.dylib'), Buffer.alloc(1_000_000));
+    rmSync(versioned);
+    try {
+      symlinkSync('libonnxruntime.other.dylib', versioned);
+    } catch (error) {
+      if (error && (error.code === 'EPERM' || error.code === 'ENOTSUP')) return;
+      throw error;
+    }
+
+    const invalid = validateNativePayload(sdkRoot, 'darwin-arm64').invalid;
+    const entry = invalid.find((file) => file.name === 'libonnxruntime.1.dylib');
+    expect(entry?.reason).toBe('wrong-link');
+    expect(describeInvalidNativeFile(entry)).toBe(
+      'a symlink to libonnxruntime.other.dylib, not the library itself',
+    );
+  });
+
+  it('accepts a macOS ONNX Runtime alias that is a symlink to its sibling', () => {
+    const sdkRoot = makeSdk('darwin-arm64');
+    const alias = join(sdkRoot, 'prebuilds', 'darwin-arm64', 'libonnxruntime.dylib');
+    rmSync(alias);
+    try {
+      symlinkSync('libonnxruntime.1.dylib', alias);
+    } catch (error) {
+      if (error && (error.code === 'EPERM' || error.code === 'ENOTSUP')) return;
+      throw error;
+    }
+    expect(validateNativePayload(sdkRoot, 'darwin-arm64').invalid).toEqual([]);
+  });
+
   it('reads the Windows FileVersion resource, including the ORT build suffix', () => {
     const buffer = fileVersionBytes('1.28.0.20260724.14.da9b5e3', 64);
     expect(readUtf16FileVersion(buffer)).toBe('1.28.0.20260724.14.da9b5e3');
@@ -160,11 +241,37 @@ describe('Foundry native payload manifest', () => {
     rmSync(sdkRoot, { recursive: true, force: true });
   });
 
-  it('does not read a Windows FileVersion resource from a macOS runtime', () => {
+  it('reads the macOS ONNX Runtime install-name version, not a Windows FileVersion resource', () => {
+    expect(readMachOCurrentVersion(machODylib('1.32.0', 1_000_000))).toBe('1.32.0');
+    expect(readMachOCurrentVersion(fileVersionBytes('1.32.0', 1_000_000))).toBeNull();
+    expect(readMachOCurrentVersion(Buffer.alloc(8))).toBeNull();
+    const truncated = machODylib('1.32.0', 1_000_000).subarray(0, 44);
+    expect(readMachOCurrentVersion(truncated)).toBeNull();
+  });
+
+  it('rejects a stale macOS ONNX Runtime left by an earlier Foundry SDK', () => {
     const sdkRoot = makeSdk('darwin-arm64');
     const runtime = join(sdkRoot, 'prebuilds', 'darwin-arm64', 'libonnxruntime.1.dylib');
-    writeFileSync(runtime, fileVersionBytes('1.26.0', 1_000_000));
-    expect(validateNativePayload(sdkRoot, 'darwin-arm64').invalid).toEqual([]);
+    writeFileSync(runtime, machODylib('1.26.0', 1_000_000));
+    const invalid = validateNativePayload(sdkRoot, 'darwin-arm64').invalid;
+    expect(invalid.map((file) => file.name)).toContain('libonnxruntime.1.dylib');
+    const stale = invalid.find((file) => file.name === 'libonnxruntime.1.dylib');
+    expect(stale.reason).toBe('wrong-version');
+    expect(describeInvalidNativeFile(stale)).toBe('version 1.26.0, not 1.28.0');
+    rmSync(sdkRoot, { recursive: true, force: true });
+  });
+
+  it('rejects a macOS ONNX Runtime with no readable install-name version and deletes it before the installer can skip it', () => {
+    const sdkRoot = makeSdk('darwin-arm64');
+    const runtime = join(sdkRoot, 'prebuilds', 'darwin-arm64', 'libonnxruntime.1.dylib');
+    writeFileSync(runtime, Buffer.alloc(1_000_000));
+    const [invalid] = validateNativePayload(sdkRoot, 'darwin-arm64').invalid.filter(
+      (file) => file.name === 'libonnxruntime.1.dylib',
+    );
+    expect(invalid.reason).toBe('unknown-version');
+    expect(describeInvalidNativeFile(invalid)).toBe('missing a readable Mach-O install-name version, expected 1.28.0');
+    expect(removeUnpinnedRuntimeFiles(sdkRoot)).toContain(runtime);
+    expect(existsSync(runtime)).toBe(false);
     rmSync(sdkRoot, { recursive: true, force: true });
   });
 

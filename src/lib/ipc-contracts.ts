@@ -104,6 +104,8 @@ export type SidecarCommand =
   | { cmd: 'cancelChatRequest'; requestId: number }
   | { cmd: 'transcribeAudio'; audioBase64: string; mimeType: string; fileName: string; model: string; language: string; temperature?: number; preferredEp?: string }
   | { cmd: 'embedTexts'; model: string; inputs: string[] }
+  | { cmd: 'rankCandidates'; model: string; answers: string[]; question?: string; context?: unknown; temperature?: number }
+  | { cmd: 'decide'; model: string; questions: Record<string, unknown>; state?: unknown; temperature?: number }
   | { cmd: 'getEps' }
   | { cmd: 'ensureAccelerators'; rebuildBroken?: boolean }
   | { cmd: 'getVisionModels' }
@@ -184,6 +186,7 @@ export const KNOWN_COMMANDS = new Set<SidecarCommandName>([
   'init', 'setLogLevel', 'startService', 'stopService', 'stopAndUnload', 'shutdownRuntime', 'getStatus',
   'listModels', 'download', 'load', 'unload', 'deleteModel', 'getEndpoint',
   'chatCompletion', 'cancelDownload', 'cancelChatRequest', 'transcribeAudio', 'embedTexts',
+  'rankCandidates', 'decide',
   'getEps', 'ensureAccelerators', 'getVisionModels', 'getSTTModels',
   'poolStatus', 'getAccessLog', 'getHealthRing',
   'getCacheInventory',

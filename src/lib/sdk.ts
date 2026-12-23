@@ -31,6 +31,8 @@ import {
   shellProgramForNodeMode,
   type NodeRuntimeMode,
 } from './sidecar-paths';
+import { isChatCapableModel } from './endpoint-model-classification';
+import { decisionPayloadError, rankingPayloadError } from '../../sidecar/non-generative-requests.js';
 import { readRuntimeGpu } from './runtime-gpu';
 import { initPayloadForSharedHost, type SharedHostInitPayload } from './shared-host';
 import {
@@ -2837,6 +2839,79 @@ export async function embedTexts(model: string, inputs: string[]): Promise<any> 
   return res.result;
 }
 
+/** JSON-compatible value accepted by ranking context and decision structured fields. */
+export type StructuredValue =
+  | null | boolean | number | string | StructuredValue[] | { [key: string]: StructuredValue };
+
+export interface RankingRequest {
+  answers: string[];
+  question?: string;
+  context?: StructuredValue;
+  /** In (0, 100]. */
+  temperature?: number;
+}
+
+export interface RankedCandidate {
+  rank: number;
+  id: string;
+  index: number;
+  candidate: string;
+  prob: number;
+}
+
+export interface RankingResult {
+  model: string;
+  ranked: RankedCandidate[];
+}
+
+export type DecisionQuestion =
+  | { type: 'noul'; criteria?: null; instructions?: StructuredValue }
+  | { type: 'choice'; criteria: Record<string, StructuredValue>; instructions?: StructuredValue }
+  | { type: 'score'; criteria: StructuredValue[]; instructions?: StructuredValue };
+
+export interface DecisionRequest {
+  questions: Record<string, DecisionQuestion>;
+  state?: StructuredValue;
+  /** The runtime accepts exactly 1. */
+  temperature?: number;
+}
+
+export interface DecisionAnswer {
+  type: 'noul' | 'choice' | 'score';
+  noul?: number;
+  choice?: string;
+  score?: number;
+  confidence?: number;
+  probabilities?: Record<string, number>;
+  legend?: Record<string, string>;
+}
+
+export interface DecisionResult {
+  model: string;
+  answers: Record<string, DecisionAnswer>;
+  usage: { billing_units: number };
+}
+
+/**
+ * Rank candidate answers with a Foundry Local `ranking` model (SDK 2.5.0+). The request is
+ * checked with the sidecar's own rules first, so a malformed one fails here instead of after
+ * the model has been loaded.
+ */
+export async function rankCandidates(model: string, request: RankingRequest): Promise<RankingResult> {
+  const problem = rankingPayloadError(request);
+  if (problem) throw new Error(`Cannot rank: ${problem}.`);
+  const res = await send('rankCandidates', { model, ...request });
+  return res.result as RankingResult;
+}
+
+/** Answer typed questions (choice, score or noul) with a Foundry Local `decision` model (SDK 2.5.0+). */
+export async function decide(model: string, request: DecisionRequest): Promise<DecisionResult> {
+  const problem = decisionPayloadError(request);
+  if (problem) throw new Error(`Cannot decide: ${problem}.`);
+  const res = await send('decide', { model, ...request });
+  return res.result as DecisionResult;
+}
+
 /** The four turn wrappers Foundry substitutes `{Content}` into when building a prompt. */
 export interface PromptTemplate {
   system: string;
@@ -2862,8 +2937,11 @@ export interface InspectFolderResult {
   ok: boolean;
   reasons: string[];
   warnings: string[];
+  /** Next steps for a folder that cannot be imported as it stands (conversion, other runtime). */
+  hints?: string[];
   detected: {
     architecture: string | null;
+    sourceKind?: 'onnx-genai' | 'gguf' | 'hf-checkpoint' | 'plain-onnx' | 'unknown';
     contextLength: number | null;
     hasInferenceModel: boolean;
     templateSource: string;
@@ -3214,7 +3292,10 @@ export async function getRecommendedStarterModels(count: number = 3): Promise<Mo
       const alias = (m.alias || '').toLowerCase();
       const sizeMb = m.size || 0;
       const isSmall = sizeMb > 0 ? sizeMb < (hasAccel ? 4500 : 2500) : /0\.5b|1b|1\.5b|2b|3b|mini|tiny|small|phi-?3|qwen2\.?5-0/i.test(alias);
-      return isSmall && !alias.includes('embedding') && !alias.includes('whisper');
+      return isSmall
+        && !alias.includes('embedding')
+        && !alias.includes('whisper')
+        && isChatCapableModel(m);
     });
 
     candidates.sort((a: any, b: any) => {

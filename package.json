@@ -36,7 +36,6 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@mozilla/readability": "^0.6.0",
     "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-dialog": "^2.9.0",
@@ -44,7 +43,7 @@
     "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-shell": "^2.6.0",
     "@tauri-apps/plugin-updater": "^2.14.1",
-    "foundry-local-sdk": "2.4.1",
+    "foundry-local-sdk": "2.5.0",
     "koffi": "3.3.8",
     "marked": "^18.4.0"
   },
@@ -55,7 +54,7 @@
     "@sveltejs/vite-plugin-svelte": "^7.3.2",
     "@tauri-apps/cli": "^2.13.0",
     "@testing-library/svelte": "^5.4.2",
-    "@types/node": "^26.6.11",
+    "@types/node": "^22.20.7",
     "@vitest/coverage-v8": "^5.1.2",
     "fake-indexeddb": "^6.2.8",
     "jsdom": "^31.0.1",
@@ -67,7 +66,6 @@
   },
   "overrides": {
     "adm-zip": "^0.6.1",
-    "esrap": "2.3.9",
     "source-map-js": "^1.2.2"
   }
 }

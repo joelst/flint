@@ -43,6 +43,8 @@ or deferred plans kept for the analysis they contain, not measured data
 | Doc | Purpose |
 |---|---|
 | [PURVIEW_GOVERNANCE.md](./PURVIEW_GOVERNANCE.md) | Enterprise audit / Purview memo (implementation unscheduled) |
+| [PLATFORM_REVIEW.md](./PLATFORM_REVIEW.md) | SDK 2.5.0 surface, dependency and Rust decisions, request-routing options, peer runtimes (Llama on Windows), Playground gaps |
+| [BYOM_RECIPES.md](./BYOM_RECIPES.md) | Getting a Hugging Face, fine-tuned, or GGUF model into ONNX Runtime GenAI format for import; limits and verification |
 | [SDKV2_MIGRATION.md](./SDKV2_MIGRATION.md) | Foundry Local SDK 2.x migration technical boundary (sequencing/gates owned by [PRODUCT_PLAN.md](./PRODUCT_PLAN.md)) |
 | [LINUX_BUILD_PLAN.md](./LINUX_BUILD_PLAN.md) | Linux build plan (deferred — not an active workstream; see [BACKLOG.md](./BACKLOG.md)) |
 | [POOL_SPIKE.md](./POOL_SPIKE.md) | Model pool co-residency spike protocol (complete; retained for re-runs) |
@@ -55,7 +57,7 @@ or deferred plans kept for the analysis they contain, not measured data
 
 - **Operator runbook for an installed app:** [ADMIN.md](./ADMIN.md).
 - **Implementation sequencing and acceptance gates:** [PRODUCT_PLAN.md](./PRODUCT_PLAN.md).
-- **SDK 2.4.1, real BYOM, and the non-catalog ONNX model spike:** [SDK/BYOM shipping plan](./PRODUCT_PLAN.md#sdk-241-and-real-byom-shipping-plan).
+- **SDK 2.5.0, real BYOM, and the non-catalog ONNX model spike:** [SDK/BYOM shipping plan](./PRODUCT_PLAN.md#sdk-250-and-real-byom-shipping-plan).
 - **Forward plan through 1.0 and the 1.0 release bar:** [RELEASE_ROADMAP.md](../RELEASE_ROADMAP.md).
   1.0 production is Windows; macOS Apple Silicon is evaluation-only.
 - **Release history:** [CHANGELOG.md](../CHANGELOG.md).

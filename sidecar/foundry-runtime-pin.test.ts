@@ -45,3 +45,18 @@ describe('package pin', () => {
     expect(pkg.dependencies['foundry-local-sdk']).toBe(PINNED_FOUNDRY_SDK_VERSION);
   });
 });
+
+describe('installed SDK surface', () => {
+  const dist = (name: string) =>
+    readFileSync(join(process.cwd(), 'node_modules', 'foundry-local-sdk', 'dist', name), 'utf8');
+
+  it('exports the sessions and catalog type the rank/decide commands rely on', () => {
+    const index = dist('index.d.ts');
+    expect(index).toMatch(/\bRankingSession\b/);
+    expect(index).toMatch(/\bDecisionSession\b/);
+    const session = dist('session.d.ts');
+    expect(session).toMatch(/class RankingSession[\s\S]*?rank\(request: RankingRequest/);
+    expect(session).toMatch(/class DecisionSession[\s\S]*?decide\(request: DecisionRequest/);
+    expect(dist('types.d.ts')).toMatch(/AzureRegistry = 2/);
+  });
+});

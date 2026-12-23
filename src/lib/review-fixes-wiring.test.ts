@@ -182,10 +182,46 @@ describe('review fixes wired into the page', () => {
     expect(wait.slice(timeoutReturn)).toContain('if (!settled) retrier?.resume()');
   });
 
+  it('copies the Playground thread as code from the live endpoint, model and settings', () => {
+    const copy = slice('async function copyRequestAsCode', 'async function copyTimestampedTranscript');
+    expect(copy).toContain('snippetThread(');
+    expect(copy).toContain('endpoint: state.endpoint || ""');
+    // The loaded build's id, not the alias: the router answers an alias only via loopback autoload.
+    expect(copy).toContain('snippetModelName(');
+    expect(copy).toContain('snippetModelName(selectedModelAlias, loadedPoolEntries)');
+    expect(copy).toMatch(/buildRequestSnippet\(snippetLanguage, \{[^}]*\n\s+model,\n/);
+    expect(copy).not.toContain('model: selectedModelAlias');
+    expect(copy).toContain('temperature,');
+    expect(copy).toContain('maxTokens,');
+    expect(copy).toContain('snippetUnavailableReason(');
+    // The request needs a model name, so an empty selection is refused rather than copied blank.
+    expect(copy.indexOf('if (!selectedModelAlias)')).toBeGreaterThan(copy.indexOf('snippetUnavailableReason('));
+    expect(copy.indexOf('if (!selectedModelAlias)')).toBeLessThan(copy.indexOf('buildRequestSnippet('));
+    expect(copy).toContain('snippetCopyNotice(label, thread, state.endpoint || "", { alias: selectedModelAlias, name: model })');
+    expect(page).toContain('onclick={copyRequestAsCode}');
+    // PowerShell is the default where bash is not, and the disabled control keeps its tooltip
+    // on the wrapper because WebView2 shows no title on a disabled button.
+    expect(page).toContain('detectPlatform() === "windows" ? "powershell" : "curl"');
+    expect(page).toContain('class="copy-as-code disabled-tip"');
+  });
+
+  it('keeps catalog builds that are not downloaded out of the endpoint self-test', () => {
+    // SDK 2.5.0 lists every catalog build; +page.svelte is not type-checked, so a dropped
+    // option would turn the self-test into ~90 failed probes with no compiler error.
+    const run = slice('endpointSelfTestReport = await runEndpointSelfTest({', 'lastFlintVerified = flintVerifiedFromReport');
+    expect(run).toContain('skipModel: (modelId: string) => isKnownUncachedEndpointModel(catalogModels, modelId)');
+  });
+
   it('classifies chat and accelerator targets with the shared predicates', () => {
     const chat = slice('function modelSupportsChat', 'function detectHostPlatform');
     expect(chat).toContain('endpointModelKind(m)');
     expect(chat).toContain('kind !== "speech" && kind !== "embed"');
+    expect(chat).toContain('kind !== "rank" && kind !== "decision"');
+    // The ranking/decision panel must be fed the live benchmark flag and the IPC wrappers
+    // directly, because +page.svelte is not type-checked.
+    expect(page).toContain('tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight })');
+    expect(page).toContain('onRank={rankCandidates}');
+    expect(page).toContain('onDecide={decide}');
     const slot = slice('function resolveSlotTarget', 'function slotTargetLabel');
     expect(slot).toContain('publishedAccelerationKind(');
     expect(slot).not.toContain('openvino');

@@ -1,0 +1,136 @@
+// Pure support for the ranking / decision "Try it" panel in the model details dialog.
+// Kept out of the Svelte component so input parsing and availability rules are tested.
+
+import type { DecisionQuestion, DecisionRequest, RankingRequest, RankingResult } from './sdk';
+
+export type TryItKind = 'rank' | 'decision';
+
+export interface TryItModel {
+  task?: unknown;
+  info?: { task?: unknown } | null;
+  isCached?: boolean;
+}
+
+export interface TryItAvailability {
+  kind: TryItKind | null;
+  /** Why the panel cannot run right now; null means it can. */
+  disabledReason: string | null;
+}
+
+/** The task names SDK 2.5.0 sessions accept. Older runtimes called them text-ranking and typed-decision. */
+const EXECUTABLE_TASKS: Record<string, TryItKind> = { ranking: 'rank', decision: 'decision' };
+const LEGACY_TASKS: Record<string, string> = { 'text-ranking': 'ranking', 'typed-decision': 'decision' };
+
+/**
+ * Decide whether a model offers Try it and whether it can run now. Only the exact SDK 2.5.0
+ * task names are executable: the session constructors reject anything else, and a legacy
+ * name means the runtime predates them, so the panel explains that instead of failing later.
+ * A model that is not downloaded is refused here because loading it would start a download.
+ */
+export function tryItAvailability(
+  model: TryItModel,
+  options: { benchmarkActive?: boolean } = {},
+): TryItAvailability {
+  const task = String(model.task ?? model.info?.task ?? '').trim().toLowerCase();
+  const legacy = LEGACY_TASKS[task];
+  if (legacy) {
+    return {
+      kind: legacy === 'ranking' ? 'rank' : 'decision',
+      disabledReason: `This runtime labels the model '${task}'. Try it needs Foundry Local SDK 2.5.0, which calls it '${legacy}'.`,
+    };
+  }
+  const kind = EXECUTABLE_TASKS[task] ?? null;
+  if (!kind) return { kind: null, disabledReason: null };
+  if (model.isCached !== true) {
+    return { kind, disabledReason: 'Download this model first; Try it does not start downloads.' };
+  }
+  if (options.benchmarkActive) {
+    return { kind, disabledReason: 'A benchmark run is active. Try it is available when it finishes.' };
+  }
+  return { kind, disabledReason: null };
+}
+
+/** One candidate per non-empty line; surrounding whitespace is dropped. */
+export function parseCandidateLines(text: string): string[] {
+  return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+export type JsonParse<T> = { ok: true; value: T } | { ok: false; error: string };
+
+/** Parse an optional JSON field. Blank text means "not provided". */
+export function parseOptionalJson(text: string, label: string): JsonParse<unknown | undefined> {
+  const trimmed = text.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  try {
+    return { ok: true, value: JSON.parse(trimmed) };
+  } catch (error) {
+    const reason = error instanceof SyntaxError ? error.message : 'invalid JSON';
+    return { ok: false, error: `${label} is not valid JSON: ${reason}` };
+  }
+}
+
+export function buildRankingFromForm(form: {
+  question: string;
+  candidates: string;
+  context: string;
+}): JsonParse<RankingRequest> {
+  const context = parseOptionalJson(form.context, 'Context');
+  if (!context.ok) return context;
+  const question = form.question.trim();
+  return {
+    ok: true,
+    value: {
+      answers: parseCandidateLines(form.candidates),
+      ...(question ? { question } : {}),
+      ...(context.value !== undefined ? { context: context.value as RankingRequest['context'] } : {}),
+    },
+  };
+}
+
+export function buildDecisionFromForm(form: {
+  questions: string;
+  state: string;
+}): JsonParse<DecisionRequest> {
+  const questions = parseOptionalJson(form.questions, 'Questions');
+  if (!questions.ok) return questions;
+  if (questions.value === undefined) return { ok: false, error: 'Questions are required.' };
+  const state = parseOptionalJson(form.state, 'State');
+  if (!state.ok) return state;
+  return {
+    ok: true,
+    value: {
+      questions: questions.value as Record<string, DecisionQuestion>,
+      ...(state.value !== undefined ? { state: state.value as DecisionRequest['state'] } : {}),
+    },
+  };
+}
+
+export const DEFAULT_DECISION_QUESTIONS = JSON.stringify(
+  {
+    urgency: {
+      type: 'choice',
+      criteria: { low: 'Can wait', high: 'Needs attention today' },
+    },
+  },
+  null,
+  2,
+);
+
+export interface RankingRow {
+  rank: number;
+  candidate: string;
+  /** Percentage with one decimal, from the model's own probability. */
+  percent: string;
+}
+
+/** Rows in the order the model ranked them, tolerating a result missing optional fields. */
+export function rankingRows(result: Pick<RankingResult, 'ranked'> | null | undefined): RankingRow[] {
+  const rows = Array.isArray(result?.ranked) ? result!.ranked : [];
+  return [...rows]
+    .sort((a, b) => a.rank - b.rank)
+    .map((row) => ({
+      rank: row.rank,
+      candidate: row.candidate,
+      percent: `${(Math.max(0, Math.min(1, Number(row.prob) || 0)) * 100).toFixed(1)}%`,
+    }));
+}

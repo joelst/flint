@@ -88,6 +88,31 @@ describe('runEndpointSelfTest', () => {
     });
   });
 
+  it('does not probe a listed build the caller marks as skipped, and says how many it left out', async () => {
+    const sent: string[] = [];
+    const inner = cooperatingFetch();
+    const report = await runEndpointSelfTest({
+      fetch: async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/models')) {
+          return jsonResponse(200, { data: [
+            { id: 'phi-4-mini-instruct-generic-cpu:2' },
+            { id: 'not-downloaded-generic-cpu:1' },
+          ] });
+        }
+        sent.push(String(JSON.parse(String(init?.body || '{}')).model));
+        return inner(input, init);
+      },
+      endpoint: 'http://127.0.0.1:5272/v1',
+      skipModel: (modelId) => modelId.startsWith('not-downloaded'),
+    });
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.every((model) => model === 'phi-4-mini-instruct-generic-cpu:2')).toBe(true);
+    expect(report.modelIds).toEqual(['phi-4-mini-instruct-generic-cpu:2']);
+    expect(report.checks.find((check) => check.id === 'models')?.detail)
+      .toBe('2 model id(s). 1 not downloaded, so not tested.');
+  });
+
   it('runs the disconnect probe only after every other endpoint probe', async () => {
     const requests: Array<{ model: string; disconnect: boolean }> = [];
     const progress: Array<{ modelId: string; index: number; total: number }> = [];
@@ -993,6 +1018,22 @@ describe('endpointAliases', () => {
       chat: [],
       embed: [],
       speech: ['nemotron-3.5-asr-streaming-0.6b'],
+    });
+  });
+
+  it('drops ranking and decision models instead of probing them as chat', () => {
+    expect(endpointAliases([
+      { id: 'clm-v0.1-8b-generic-cpu', parent: 'clm-v0.1-8b' },
+      { id: 'kev-4b-generic-gpu', parent: 'kev-4b' },
+      { id: 'qwen3-0.6b-generic-cpu', parent: 'qwen3-0.6b' },
+    ], null, (_id, parent) => {
+      if (parent === 'clm-v0.1-8b') return 'rank';
+      if (parent === 'kev-4b') return 'decision';
+      return 'chat';
+    })).toEqual({
+      chat: ['qwen3-0.6b-generic-cpu', 'qwen3-0.6b'],
+      embed: [],
+      speech: [],
     });
   });
 });

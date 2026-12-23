@@ -32,3 +32,22 @@ export function endpointLoadTarget<M extends EndpointLoadModel> (
   const model = models.find((candidate) => candidate.alias === target.alias);
   return model ? { model, variantId: target.variantId } : null;
 }
+
+/**
+ * True when `modelId` names a catalog alias or build and none of what it names is downloaded.
+ *
+ * SDK 2.5.0 lists every catalog build in `GET /v1/models`, so a client can be offered ids the
+ * gateway refuses to load. An id this catalog does not know is not "uncached": it may be a
+ * local registration or a name only the runtime knows, and is still worth probing.
+ */
+export function isKnownUncachedEndpointModel<M extends EndpointLoadModel> (
+  models: readonly M[],
+  modelId: string,
+): boolean {
+  if (endpointLoadTarget(models, modelId)) return false;
+  const known = buildModelIndex(models.map((model) => ({
+    alias: model.alias,
+    variants: (model.variants ?? []).map((variant) => ({ id: variant.id, cached: true })),
+  })));
+  return resolveModelId(known, modelId) !== null;
+}

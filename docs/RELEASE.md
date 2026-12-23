@@ -252,6 +252,13 @@ There is no automatic downgrade. If a stable update misbehaves:
 2. Install the previous Windows MSI or NSIS from [GitHub Releases](https://github.com/joelst/flint/releases).
 3. Confirm About still reports the intended version.
 
+A downgrade does not roll back the model cache (`~/.flint`) or conversations (the app's
+`localStorage`). Whether an older Flint and SDK read a cache written by a newer SDK is
+**not verified**. If a catalog model fails to load after a downgrade, delete it in Models
+and download it again. Do not do that to a model you imported: Flint deletes its own copy
+and the catalog cannot restore it, so keep the original folder and re-import from it (a
+linked model only loses its link). Export conversations first if they matter.
+
 Prereleases never appear on `releases/latest`; only a published stable release does.
 
 ---

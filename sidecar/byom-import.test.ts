@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import {
+  classifyModelSource,
+  conversionHints,
   validateModelFolder,
   selectPromptTemplate,
   buildInferenceModel,
@@ -64,6 +66,52 @@ describe('validateModelFolder', () => {
     });
     expect(r.ok).toBe(false);
     expect(r.reasons.join(' ')).toMatch(/GGUF/);
+  });
+
+  it.each([
+    ['a GGUF file', ['model.gguf', 'tokenizer.json'], 'gguf', /llama\.cpp/],
+    ['a safetensors checkpoint', ['model.safetensors', 'config.json', 'tokenizer.json'], 'hf-checkpoint', /onnxruntime_genai\.models\.builder/],
+    ['a sharded PyTorch checkpoint', ['pytorch_model-00001-of-00002.bin', 'config.json'], 'hf-checkpoint', /Hugging Face checkpoint/],
+    ['a plain ONNX export', ['model.onnx', 'config.json', 'tokenizer.json'], 'plain-onnx', /no genai_config\.json/],
+    ['an empty-looking folder', ['README.md'], 'unknown', /Pick the folder/],
+  ])('explains how to proceed for %s', (_label, files, kind, hint) => {
+    const r = validateModelFolder({ files, dirName: 'x', genaiConfig: null });
+    expect(r.ok).toBe(false);
+    expect(r.detected.sourceKind).toBe(kind);
+    expect(r.hints.join(' ')).toMatch(hint);
+  });
+
+  it('warns that converting a Hugging Face checkpoint runs untrusted code, and names no unlinked file', () => {
+    const hf = conversionHints('hf-checkpoint').join(' ');
+    expect(hf).toMatch(/Convert only checkpoints you trust/);
+    expect(hf).toMatch(/hf_remote/);
+    expect(hf).toMatch(/disposable VM or container/);
+    for (const kind of ['gguf', 'hf-checkpoint', 'plain-onnx', 'unknown'] as const) {
+      expect(conversionHints(kind).join(' ')).not.toMatch(/docs\/BYOM_RECIPES\.md/);
+    }
+  });
+
+  it('tells a GGUF user to install the gguf package before the builder can read the file', () => {
+    // onnxruntime-genai 0.20.0 does not depend on gguf; the builder imports it for a .gguf input.
+    const hint = conversionHints('gguf').join(' ');
+    expect(hint).toMatch(/pip install gguf, then python -m onnxruntime_genai\.models\.builder/);
+    expect(hint.indexOf('pip install gguf')).toBeLessThan(hint.indexOf('onnxruntime_genai.models.builder'));
+  });
+
+  it('classifies by the top-level listing, with GGUF taking precedence over the GenAI marker', () => {
+    expect(classifyModelSource(goodFiles())).toBe('onnx-genai');
+    expect(classifyModelSource(['genai_config.json', 'model.gguf'])).toBe('gguf');
+    expect(classifyModelSource(['sub/model.safetensors'])).toBe('hf-checkpoint');
+    expect(classifyModelSource(undefined as never)).toBe('unknown');
+    expect(conversionHints('onnx-genai')).toEqual([]);
+  });
+
+  it('offers no conversion hints for a GenAI package that merely lacks a tokenizer', () => {
+    const files = goodFiles().filter(f => !f.startsWith('tokenizer'));
+    const r = validateModelFolder({ files, dirName: 'x', genaiConfig });
+    expect(r.ok).toBe(false);
+    expect(r.hints).toEqual([]);
+    expect(validateModelFolder({ files: goodFiles(), dirName: 'x', genaiConfig }).hints).toEqual([]);
   });
 
   it('rejects an interrupted download', () => {

@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import { createGateway, classifyGatewayRoute, respondBuffered } from './gateway.js';
 
 /** @type {{ server: http.Server, port: number, loaded: Set<string>, hits: any[] }} */
@@ -2422,6 +2423,15 @@ describe('classifyGatewayRoute', () => {
     expect(classifyGatewayRoute('/v1/embeddings-preview')).toBe('other');
     expect(classifyGatewayRoute('/health')).toBe('other');
   });
+
+  it('labels the SDK 2.5.0 ranking and decision routes, tolerating slashes and case', () => {
+    expect(classifyGatewayRoute('/v1/rank')).toBe('rank');
+    expect(classifyGatewayRoute('/V1//RANK?x=1')).toBe('rank');
+    expect(classifyGatewayRoute('/v1/systemone')).toBe('decision');
+    expect(classifyGatewayRoute('/v1/SystemOne/')).toBe('decision');
+    expect(classifyGatewayRoute('/v1/ranked')).toBe('other');
+    expect(classifyGatewayRoute('/v1/systemone-preview')).toBe('other');
+  });
 });
 
 describe('gateway embeddings autoload', () => {
@@ -2481,5 +2491,917 @@ describe('gateway embeddings autoload', () => {
     const replay = JSON.parse(upstream.state.hits[1].body);
     expect(replay.model).toBe(VARIANT);
     expect(replay.input).toBe('hello world');
+  });
+});
+
+describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
+  const MODEL = 'clm-v0.1-8b';
+  const VARIANT = 'clm-v0.1-8b-generic-cpu:1';
+
+  // Mirrors the router's behaviour for the chat routes: only the exact loaded variant id
+  // routes. The native rejection wording for these two routes is not yet observed on 2.5.0,
+  // so the fake reuses the documented chat shapes.
+  async function startRouterUpstream () {
+    await new Promise(r => upstream.server.close(r));
+    upstream = await startUpstream((req, res, body, state) => {
+      if (req.url === '/status') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ endpoints: [`http://127.0.0.1:${req.socket.localPort}`] }));
+        return;
+      }
+      let model = null;
+      try { model = JSON.parse(body).model; } catch { /* ignore */ }
+      if (!model || !state.loaded.has(model)) {
+        res.writeHead(model === VARIANT ? 400 : 404, { 'content-type': 'application/json' });
+        res.end(model === VARIANT ? NOT_LOADED(model) : NOT_FOUND(model));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ model, ranked: [{ rank: 1, id: 'a', index: 0, candidate: 'a', prob: 0.9 }] }));
+    });
+  }
+
+  function post (path: string, payload: unknown) {
+    return request(gateway.publicPort, path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: typeof payload === 'string' ? payload : JSON.stringify(payload),
+    });
+  }
+
+  // A request each route's validator accepts. Residency is only settled for a valid payload.
+  const validBody = (path: string, extra: Record<string, unknown> = {}) => (
+    path === '/v1/rank'
+      ? { model: MODEL, answers: ['a'], question: 'q', ...extra }
+      : { model: MODEL, questions: { q: { type: 'noul' } }, ...extra }
+  );
+  const knownModel = async (id: string) => (id === MODEL ? { alias: MODEL, variantId: null } : null);
+
+  // Foundry 2.5.0 loads a cached model by alias on these two routes by itself (probed live),
+  // outside Flint's pool, so the gateway settles residency before forwarding.
+  it.each(['/v1/rank', '/v1/systemone'])('loads a cached model through the owner before forwarding %s, under its variant id', async (path) => {
+    await startRouterUpstream();
+    const loads: string[] = [];
+    const tasks: Array<string | undefined> = [];
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async (alias, _variantId, options) => {
+        loads.push(alias);
+        tasks.push(options?.requireTask);
+        upstream.state.loaded.add(VARIANT);
+        return VARIANT;
+      },
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(200);
+    expect(loads).toEqual([MODEL]);
+    // The owner is told which task the route needs, so another task is refused before a load.
+    expect(tasks).toEqual([path === '/v1/rank' ? 'ranking' : 'decision']);
+    expect(upstream.state.hits).toHaveLength(1);
+    expect(JSON.parse(upstream.state.hits[0].body)).toMatchObject({ ...validBody(path), model: VARIANT });
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('does not reload a resident model for %s', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => VARIANT,
+      load: async () => { throw new Error('must not load a resident model'); },
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(200);
+    expect(JSON.parse(upstream.state.hits[0].body).model).toBe(VARIANT);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('refuses %s for a cached model that is not resident when this caller may not autoload', async (path) => {
+    await startRouterUpstream();
+    let loads = 0;
+    gateway = await startGateway({
+      autoload: false,
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => { loads += 1; return VARIANT; },
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body).error.message).toContain('must be loaded before inference');
+    expect(loads).toBe(0);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('refuses when residency cannot be verified and this caller may not autoload', async () => {
+    await startRouterUpstream();
+    gateway = await startGateway({ autoload: false, resolve: knownModel });
+    const res = await post('/v1/systemone', validBody('/v1/systemone'));
+    expect(res.status).toBe(400);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  // The default policy is loopback-only autoload, and every other test here connects from
+  // loopback. A connection to this machine's own LAN address arrives from that address.
+  const lanAddress = Object.values(os.networkInterfaces())
+    .flat()
+    .find((entry) => entry && entry.family === 'IPv4' && !entry.internal)?.address;
+
+  describe.skipIf(!lanAddress)('a caller that is not on this computer', () => {
+    it.each(['/v1/rank', '/v1/systemone'])('may not make %s load a model, even with autoload on', async (path) => {
+      await startRouterUpstream();
+      let loads = 0;
+      gateway = await startGateway({
+        bindAddress: '0.0.0.0',
+        loopbackOnlyAutoload: true,
+        resolve: knownModel,
+        getLoadedModel: async () => null,
+        load: async () => { loads += 1; return VARIANT; },
+      });
+      const body = JSON.stringify(validBody(path));
+      const res = await new Promise<{ status: number | undefined, body: string }>((resolve, reject) => {
+        const req = http.request(
+          { host: lanAddress, port: gateway.publicPort, path, method: 'POST', headers: { 'content-type': 'application/json' } },
+          (response) => {
+            const chunks: Buffer[] = [];
+            response.on('data', (chunk) => chunks.push(chunk));
+            response.on('end', () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+          },
+        );
+        req.on('error', reject);
+        req.end(body);
+      });
+      expect(res.status).toBe(400);
+      expect(JSON.parse(res.body).error.message).toContain('must be loaded before inference');
+      expect(loads).toBe(0);
+      expect(upstream.state.hits).toHaveLength(0);
+    });
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('answers %s with 503 and forwards nothing when the owner cannot load the model', async (path) => {
+    await startRouterUpstream();
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => { throw new Error('out of memory'); },
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(503);
+    expect(res.body).not.toContain('out of memory');
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('answers %s with 503 and forwards nothing when the owner does not confirm the loaded variant', async (path) => {
+    await startRouterUpstream();
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => undefined as any,
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(503);
+    expect(JSON.parse(res.body).error.message).toContain('could not be confirmed as loaded');
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('answers %s with 404 for a name that is not downloaded and never forwards it, so Foundry cannot load it', async (path) => {
+    await startRouterUpstream();
+    let loads = 0;
+    gateway = await startGateway({
+      resolve: async () => null,
+      getLoadedModel: async () => { throw new Error('must not be consulted'); },
+      load: async () => { loads += 1; return VARIANT; },
+    });
+    const res = await post(path, validBody(path, { model: 'not-cached' }));
+    expect(res.status).toBe(404);
+    expect(JSON.parse(res.body).error.message).toContain('not downloaded');
+    expect(loads).toBe(0);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each([
+    ['reports the failure', async (_id: string, onFailure?: () => void) => { onFailure?.(); return null; }],
+    ['throws', async () => { throw new Error('catalog unavailable'); }],
+  ])('answers 503, not 404, and forwards nothing when the model lookup itself fails (resolver %s)', async (_label, resolve) => {
+    await startRouterUpstream();
+    gateway = await startGateway({ resolve: resolve as any });
+    const res = await post('/v1/rank', validBody('/v1/rank'));
+    expect(res.status).toBe(503);
+    expect(JSON.parse(res.body).error.message).toContain('could not be looked up');
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each([
+    ['a ranking payload sent to /v1/systemone', '/v1/systemone', { model: MODEL, answers: ['a'] }],
+    ['a decision payload sent to /v1/rank', '/v1/rank', { model: MODEL, questions: { q: { type: 'noul' } } }],
+    ['no answers', '/v1/rank', { model: MODEL }],
+    ['a decision temperature other than 1', '/v1/systemone', { model: MODEL, questions: { q: { type: 'noul' } }, temperature: 0.5 }],
+    ['a question over the limit', '/v1/rank', { model: MODEL, answers: ['a'], question: 'q'.repeat(9000) }],
+  ])('rejects %s before any model is looked up or loaded', async (_label, path, payload) => {
+    await startRouterUpstream();
+    let touched = 0;
+    gateway = await startGateway({
+      resolve: async (id) => { touched += 1; return knownModel(id); },
+      getLoadedModel: async () => { touched += 1; return null; },
+      load: async () => { touched += 1; return VARIANT; },
+    });
+    const res = await post(path, payload);
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body).error.message).toMatch(/^Invalid request: /);
+    expect(touched).toBe(0);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('answers 501 for a locally registered model on %s without forwarding, even when this caller may not autoload', async (path) => {
+    await startRouterUpstream();
+    const serveLocal = vi.fn();
+    const serveLocalEmbeddings = vi.fn();
+    const load = vi.fn(async () => 'local-model:1');
+    for (const autoload of [true, false]) {
+      gateway = await startGateway({
+        autoload,
+        resolve: async () => ({ alias: 'local-model', variantId: null, local: true }),
+        load,
+        serveLocal,
+        serveLocalEmbeddings,
+      });
+      const res = await post(path, validBody(path, { model: 'local-model' }));
+      expect(res.status).toBe(501);
+      await gateway.stop();
+    }
+    expect(serveLocal).not.toHaveBeenCalled();
+    expect(serveLocalEmbeddings).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('moves and balances the activity lease for %s when it loads the model', async (path) => {
+    await startRouterUpstream();
+    const events: Array<[string, string]> = [];
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => { upstream.state.loaded.add(VARIANT); return VARIANT; },
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    expect((await post(path, validBody(path))).status).toBe(200);
+    expect(events).toContainEqual([VARIANT, 'start']);
+    expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
+      events.filter(([, phase]) => phase === 'end').length,
+    );
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('replays %s under the variant it sent when the model is evicted between the load and the forward, asking for the same task again', async (path) => {
+    await startRouterUpstream();
+    let loads = 0;
+    const tasks: Array<string | undefined> = [];
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async (_alias, _variantId, options) => {
+        loads += 1;
+        tasks.push(options?.requireTask);
+        // The first load reports success but the runtime no longer has the model by the time
+        // the request arrives; the second load leaves it resident.
+        if (loads === 2) upstream.state.loaded.add(VARIANT);
+        return VARIANT;
+      },
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(200);
+    expect(loads).toBe(2);
+    const task = path === '/v1/rank' ? 'ranking' : 'decision';
+    expect(tasks).toEqual([task, task]);
+    expect(upstream.state.hits.map(hit => JSON.parse(hit.body).model)).toEqual([VARIANT, VARIANT]);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('does not replay %s when the owner will not confirm the reload, and hands back what Foundry said', async (path) => {
+    await startRouterUpstream();
+    let loads = 0;
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      // The first load is acknowledged but the model is gone from the runtime; the reload
+      // reports nothing, so there is no confirmed variant to name.
+      load: async () => { loads += 1; return loads === 1 ? VARIANT : undefined as any; },
+    });
+    const res = await post(path, validBody(path));
+    expect(loads).toBe(2);
+    expect(res.status).toBe(400);
+    expect(res.body).toContain('must be loaded before inference');
+    expect(upstream.state.hits).toHaveLength(1);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('does not replay %s when the reload is refused for its task', async (path) => {
+    await startRouterUpstream();
+    let loads = 0;
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => {
+        loads += 1;
+        if (loads === 2) throw Object.assign(new Error('has task chat-completion'), { code: 'MODEL_TASK_MISMATCH' });
+        return VARIANT;
+      },
+    });
+    const res = await post(path, validBody(path));
+    expect(loads).toBe(2);
+    expect(res.status).toBe(400);
+    expect(upstream.state.hits).toHaveLength(1);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('replays %s with a single model key even when the body repeats it', async (path) => {
+    await startRouterUpstream();
+    let loads = 0;
+    gateway = await startGateway({
+      resolve: async id => (id === VARIANT ? { alias: MODEL, variantId: VARIANT } : null),
+      getLoadedModel: async () => null,
+      load: async () => {
+        loads += 1;
+        if (loads === 2) upstream.state.loaded.add(VARIANT);
+        return VARIANT;
+      },
+    });
+    const tail = path === '/v1/rank' ? '"answers":["a"],"question":"q"' : '"questions":{"q":{"type":"noul"}}';
+    const res = await post(path, `{"model":"other-model","model":"${VARIANT}",${tail}}`);
+    expect(res.status).toBe(200);
+    expect(upstream.state.hits).toHaveLength(2);
+    for (const hit of upstream.state.hits) {
+      expect(hit.body.match(/"model"/g)).toHaveLength(1);
+    }
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('refuses %s with 400 before anything is looked up when a field the validators ignore is too deeply nested to write back', async (path) => {
+    await startRouterUpstream();
+    let touched = 0;
+    gateway = await startGateway({
+      resolve: async (id) => { touched += 1; return knownModel(id); },
+      getLoadedModel: async () => { touched += 1; return null; },
+      load: async () => { touched += 1; return VARIANT; },
+    });
+    const depth = 200000;
+    const nested = `${'['.repeat(depth)}${']'.repeat(depth)}`;
+    const tail = path === '/v1/rank' ? '"answers":["a"],"question":"q"' : '"questions":{"q":{"type":"noul"}}';
+    const res = await post(path, `{"model":"${MODEL}",${tail},"extra":${nested}}`);
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body).error.message).toContain('nested too deeply');
+    expect(touched).toBe(0);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['PUT', 'PATCH', 'DELETE', 'GET'])('answers %s on the ranking and decision routes with 405 before buffering, loading or forwarding', async (method) => {
+    await startRouterUpstream();
+    let touched = 0;
+    gateway = await startGateway({
+      resolve: async (id) => { touched += 1; return knownModel(id); },
+      getLoadedModel: async () => { touched += 1; return null; },
+      load: async () => { touched += 1; return VARIANT; },
+    });
+    for (const path of ['/v1/rank', '/v1/systemone']) {
+      const res = await request(gateway.publicPort, path, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: method === 'GET' ? undefined : JSON.stringify(validBody(path)),
+      });
+      expect(res.status).toBe(405);
+      expect(res.headers.allow).toBe('POST');
+    }
+    expect(touched).toBe(0);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  // Sends a request, hands back the pieces needed to drop the connection at a chosen moment.
+  function abortableRequest (path: string, payload: unknown) {
+    const body = JSON.stringify(payload);
+    const settled = new Promise<void>((resolve) => {
+      const req = http.request({
+        host: '127.0.0.1', port: gateway.publicPort, path, method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      }, (res) => { res.resume(); res.on('end', resolve); });
+      req.on('error', () => resolve());
+      req.end(body);
+      abortableRequest.current = req;
+    });
+    return { settled, abort: () => abortableRequest.current.destroy() };
+  }
+  abortableRequest.current = null as any;
+
+  it.each(['/v1/rank', '/v1/systemone'])('forwards nothing for %s when the client disconnects while the model is loading', async (path) => {
+    await startRouterUpstream();
+    const events: Array<[string, string]> = [];
+    let releaseLoad!: (id: string) => void;
+    let loadStarted!: () => void;
+    const started = new Promise<void>((resolve) => { loadStarted = resolve; });
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: () => new Promise<string>((resolve) => {
+        releaseLoad = resolve;
+        loadStarted();
+      }),
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const client = abortableRequest(path, validBody(path));
+    await started;
+    client.abort();
+    await client.settled;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    upstream.state.loaded.add(VARIANT);
+    releaseLoad(VARIANT);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(upstream.state.hits).toHaveLength(0);
+    // The lease stays on the name the client sent: it never moves to the variant that loaded.
+    expect(events).toEqual([[MODEL, 'start'], [MODEL, 'end']]);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('tells the owner for %s whether any client still waits, so it can stop queuing on its own locks', async (path) => {
+    await startRouterUpstream();
+    let isWanted!: () => boolean;
+    let loadStarted!: () => void;
+    const started = new Promise<void>((resolve) => { loadStarted = resolve; });
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: (_alias, _variantId, options) => new Promise<string>(() => {
+        isWanted = options?.isWanted;
+        loadStarted();
+      }),
+    });
+    const client = abortableRequest(path, validBody(path));
+    await started;
+    expect(typeof isWanted).toBe('function');
+    expect(isWanted()).toBe(true);
+    client.abort();
+    await client.settled;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(isWanted()).toBe(false);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('answers nobody and logs no failure when %s loses its client and the load then fails', async (path) => {
+    await startRouterUpstream();
+    let rejectLoad!: (error: Error) => void;
+    let loadStarted!: () => void;
+    const started = new Promise<void>((resolve) => { loadStarted = resolve; });
+    const log = vi.fn();
+    gateway = await startGateway({
+      log,
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: () => new Promise<string>((_resolve, reject) => { rejectLoad = reject; loadStarted(); }),
+    });
+    const client = abortableRequest(path, validBody(path));
+    await started;
+    client.abort();
+    await client.settled;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    rejectLoad(new Error('out of memory'));
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(log.mock.calls.filter(([level]) => level === 'warn')).toEqual([]);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('starts no load when the client disconnects while the model is being looked up', async () => {
+    await startRouterUpstream();
+    let releaseLookup!: () => void;
+    let lookupStarted!: () => void;
+    const started = new Promise<void>((resolve) => { lookupStarted = resolve; });
+    const load = vi.fn(async () => VARIANT);
+    const getLoadedModel = vi.fn(async () => null);
+    gateway = await startGateway({
+      resolve: (id: string) => new Promise((resolve) => {
+        lookupStarted();
+        releaseLookup = () => resolve(knownModel(id) as any);
+      }),
+      getLoadedModel,
+      load,
+    });
+    const client = abortableRequest('/v1/rank', validBody('/v1/rank'));
+    await started;
+    client.abort();
+    await client.settled;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    releaseLookup();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // It stops at the lookup: no residency check either.
+    expect(getLoadedModel).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('starts no load when the client disconnects while residency is being checked', async () => {
+    await startRouterUpstream();
+    let releaseCheck!: () => void;
+    let checkStarted!: () => void;
+    const started = new Promise<void>((resolve) => { checkStarted = resolve; });
+    const load = vi.fn(async () => VARIANT);
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: () => new Promise<null>((resolve) => {
+        checkStarted();
+        releaseCheck = () => resolve(null);
+      }),
+      load,
+    });
+    const client = abortableRequest('/v1/rank', validBody('/v1/rank'));
+    await started;
+    client.abort();
+    await client.settled;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    releaseCheck();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(load).not.toHaveBeenCalled();
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('answers %s with 400 and forwards nothing when the owner refuses a model of another task', async (path) => {
+    await startRouterUpstream();
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => {
+        throw Object.assign(new Error("clm-v0.1-8b has task 'chat-completion'; this request needs a 'ranking' model."), { code: 'MODEL_TASK_MISMATCH' });
+      },
+    });
+    const res = await post(path, validBody(path));
+    expect(res.status).toBe(400);
+    expect(JSON.parse(res.body).error.message).toContain("has task 'chat-completion'");
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('forwards %s with a single model key even when the body repeats it', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    // The repeated key already names the loaded variant, the case where a body that needs no
+    // rewrite would otherwise be forwarded verbatim, with the first `model` still in it.
+    gateway = await startGateway({
+      resolve: async id => (id === VARIANT ? { alias: MODEL, variantId: VARIANT } : null),
+      getLoadedModel: async () => VARIANT,
+    });
+    const tail = path === '/v1/rank' ? '"answers":["a"],"question":"q"' : '"questions":{"q":{"type":"noul"}}';
+    const res = await post(path, `{"model":"other-model","model":"${VARIANT}",${tail}}`);
+    expect(res.status).toBe(200);
+    const forwarded = upstream.state.hits[0].body;
+    expect(forwarded.match(/"model"/g)).toHaveLength(1);
+    expect(JSON.parse(forwarded).model).toBe(VARIANT);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('forwards nothing for %s when the client disconnects while a resident model is confirmed', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    let releaseCheck!: () => void;
+    let checkStarted!: () => void;
+    const started = new Promise<void>((resolve) => { checkStarted = resolve; });
+    const events: Array<[string, string]> = [];
+    let checks = 0;
+    gateway = await startGateway({
+      resolve: knownModel,
+      // Only the first check blocks; the follow-up request below must answer at once.
+      getLoadedModel: () => (checks++ > 0
+        ? Promise.resolve(VARIANT)
+        : new Promise<string>((resolve) => {
+          checkStarted();
+          releaseCheck = () => resolve(VARIANT);
+        })),
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const client = abortableRequest(path, validBody(path));
+    await started;
+    client.abort();
+    await client.settled;
+    await new Promise(resolve => setTimeout(resolve, 50));
+    releaseCheck();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(upstream.state.hits).toHaveLength(0);
+    // The request stops at the residency check: it never moves its lease to the loaded variant.
+    expect(events).toEqual([[MODEL, 'start'], [MODEL, 'end']]);
+    // The gateway is still serving after the aborted request.
+    expect((await post(path, validBody(path))).status).toBe(200);
+  });
+
+  it.each(['/v1/Rank', '/v1/SystemOne', '/V1/systemone'])('answers %s with 404 before looking anything up, because Foundry routes only the exact spelling', async (path) => {
+    await startRouterUpstream();
+    let touched = 0;
+    gateway = await startGateway({
+      resolve: async (id) => { touched += 1; return knownModel(id); },
+      getLoadedModel: async () => { touched += 1; return null; },
+      load: async () => { touched += 1; return VARIANT; },
+    });
+    const res = await post(path, validBody(path.toLowerCase().includes('rank') ? '/v1/rank' : '/v1/systemone'));
+    expect(res.status).toBe(404);
+    expect(touched).toBe(0);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('holds an activity lease for /v1/responses even when this caller may not autoload', async () => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const events: Array<[string, string]> = [];
+    gateway = await startGateway({
+      autoload: false,
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const res = await post('/v1/responses', { model: VARIANT, input: 'hi' });
+    expect(res.status).toBe(200);
+    expect(events).toEqual([[VARIANT, 'start'], [VARIANT, 'end']]);
+  });
+
+  it('refuses a declared /v1/responses body past the buffer cap instead of forwarding it without a lease', async () => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const events: Array<[string, string]> = [];
+    gateway = await startGateway({
+      autoload: false,
+      maxBufferedBody: 64,
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const res = await post('/v1/responses', { model: VARIANT, input: 'x'.repeat(500) });
+    expect(res.status).toBe(413);
+    expect(upstream.state.hits).toHaveLength(0);
+    expect(events).toEqual([]);
+  });
+
+  it('hands a local registration the native answer for /v1/responses instead of the chat handler', async () => {
+    await startRouterUpstream();
+    const serveLocal = vi.fn();
+    const serveLocalEmbeddings = vi.fn();
+    const load = vi.fn(async () => 'local-model:1');
+    gateway = await startGateway({
+      resolve: async () => ({ alias: 'local-model', variantId: null, local: true }),
+      getLoadedModel: async () => 'local-model:1',
+      load,
+      serveLocal,
+      serveLocalEmbeddings,
+    });
+    const res = await post('/v1/responses', { model: 'local-model', input: 'hi' });
+    expect(res.status).toBe(404);
+    expect(serveLocal).not.toHaveBeenCalled();
+    expect(serveLocalEmbeddings).not.toHaveBeenCalled();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  describe('queued loads', () => {
+    const OTHER = 'kev-0.8b';
+    const OTHER_VARIANT = 'kev-0.8b-generic-cpu:2';
+    const twoModels = async (id: string) => (
+      id === MODEL ? { alias: MODEL, variantId: null }
+        : id === OTHER ? { alias: OTHER, variantId: null }
+          : null
+    );
+
+    // Resolves once a request for `alias` has finished its residency check and is about to
+    // queue its load, so a test does not guess how long that takes.
+    function whenQueueing (alias: string) {
+      let seen = 0;
+      const waiting: Array<{ count: number, reached: () => void }> = [];
+      const getLoadedModel = async (name: string) => {
+        if (name === alias) {
+          seen += 1;
+          for (const entry of waiting) if (entry.count === seen) entry.reached();
+        }
+        return null;
+      };
+      const queued = (count = 1) => new Promise<void>((resolve) => {
+        if (seen >= count) resolve(); else waiting.push({ count, reached: resolve });
+      }).then(() => new Promise(resolve => setImmediate(resolve)));
+      return { getLoadedModel, queued };
+    }
+
+    it('does not load a queued model whose only client disconnected while another model loaded', async () => {
+      await startRouterUpstream();
+      const loads: string[] = [];
+      let releaseFirst!: (id: string) => void;
+      let firstStarted!: () => void;
+      const started = new Promise<void>((resolve) => { firstStarted = resolve; });
+      const queueing = whenQueueing(OTHER);
+      gateway = await startGateway({
+        resolve: twoModels,
+        getLoadedModel: queueing.getLoadedModel,
+        load: (alias) => {
+          loads.push(alias);
+          if (alias === MODEL) {
+            return new Promise<string>((resolve) => { releaseFirst = resolve; firstStarted(); });
+          }
+          upstream.state.loaded.add(OTHER_VARIANT);
+          return Promise.resolve(OTHER_VARIANT);
+        },
+      });
+      const first = post('/v1/systemone', validBody('/v1/systemone'));
+      await started;
+      const second = abortableRequest('/v1/systemone', validBody('/v1/systemone', { model: OTHER }));
+      await queueing.queued();
+      second.abort();
+      await second.settled;
+      // The gateway learns of the closed connection from the socket, which has no hook to wait on.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      upstream.state.loaded.add(VARIANT);
+      releaseFirst(VARIANT);
+      expect((await first).status).toBe(200);
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(loads).toEqual([MODEL]);
+    });
+
+    it('still loads a queued model once for a client that joined it while it waited, after the first one disconnected', async () => {
+      await startRouterUpstream();
+      const loads: string[] = [];
+      let releaseFirst!: (id: string) => void;
+      let firstStarted!: () => void;
+      const started = new Promise<void>((resolve) => { firstStarted = resolve; });
+      const queueing = whenQueueing(OTHER);
+      gateway = await startGateway({
+        resolve: twoModels,
+        getLoadedModel: queueing.getLoadedModel,
+        load: (alias) => {
+          loads.push(alias);
+          if (alias === MODEL) {
+            return new Promise<string>((resolve) => { releaseFirst = resolve; firstStarted(); });
+          }
+          upstream.state.loaded.add(OTHER_VARIANT);
+          return Promise.resolve(OTHER_VARIANT);
+        },
+      });
+      const first = post('/v1/systemone', validBody('/v1/systemone'));
+      await started;
+      const leaving = abortableRequest('/v1/systemone', validBody('/v1/systemone', { model: OTHER }));
+      await queueing.queued(1);
+      const joining = post('/v1/systemone', validBody('/v1/systemone', { model: OTHER }));
+      await queueing.queued(2);
+      leaving.abort();
+      await leaving.settled;
+      // Let the gateway notice the closed connection before the queue moves on.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      upstream.state.loaded.add(VARIANT);
+      releaseFirst(VARIANT);
+      expect((await first).status).toBe(200);
+      expect((await joining).status).toBe(200);
+      expect(loads).toEqual([MODEL, OTHER]);
+    });
+
+    it('still loads a shared model once for a client that stays when another one disconnects', async () => {
+      await startRouterUpstream();
+      const loads: string[] = [];
+      let releaseLoad!: (id: string) => void;
+      let loadStarted!: () => void;
+      const started = new Promise<void>((resolve) => { loadStarted = resolve; });
+      const queueing = whenQueueing(MODEL);
+      gateway = await startGateway({
+        resolve: knownModel,
+        getLoadedModel: queueing.getLoadedModel,
+        load: (alias) => {
+          loads.push(alias);
+          return new Promise<string>((resolve) => { releaseLoad = resolve; loadStarted(); });
+        },
+      });
+      const leaving = abortableRequest('/v1/systemone', validBody('/v1/systemone'));
+      await started;
+      const staying = post('/v1/systemone', validBody('/v1/systemone'));
+      await queueing.queued(2);
+      leaving.abort();
+      await leaving.settled;
+      upstream.state.loaded.add(VARIANT);
+      releaseLoad(VARIANT);
+      expect((await staying).status).toBe(200);
+      expect(loads).toEqual([MODEL]);
+    });
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('holds the activity lease for %s even with autoload disabled', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const events: Array<[string, string]> = [];
+    gateway = await startGateway({
+      autoload: false,
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const res = await post(path, validBody(path, { model: VARIANT }));
+    expect(res.status).toBe(400);
+    expect(events).toEqual([[VARIANT, 'start'], [VARIANT, 'end']]);
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('forwards %s for a resident model with autoload disabled and holds the lease', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const events: Array<[string, string]> = [];
+    gateway = await startGateway({
+      autoload: false,
+      resolve: async id => (id === VARIANT ? { alias: MODEL, variantId: VARIANT } : null),
+      getLoadedModel: async () => VARIANT,
+      onActivity: (model, phase) => { events.push([model, phase]); },
+    });
+    const res = await post(path, validBody(path, { model: VARIANT }));
+    expect(res.status).toBe(200);
+    expect(events).toEqual([[VARIANT, 'start'], [VARIANT, 'end']]);
+  });
+
+  it.each([
+    ['/v1/rank', true], ['/v1/systemone', true], ['/v1/rank', false], ['/v1/systemone', false],
+  ])('refuses %s without a model rather than forwarding it without a lease (autoload %s)', async (path, autoload) => {
+    gateway = await startGateway({ autoload });
+    const missing = await post(path, { answers: ['a'] });
+    expect(missing.status).toBe(400);
+    expect(JSON.parse(missing.body).error.message).toContain('"model" field');
+    const notJson = await request(gateway.publicPort, path, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'hello',
+    });
+    expect(notJson.status).toBe(400);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('refuses an oversized declared ranking body without forwarding it', async () => {
+    gateway = await startGateway({ maxBufferedBody: 64 });
+    const res = await post('/v1/rank', { model: MODEL, answers: ['x'.repeat(200)] });
+    expect(res.status).toBe(413);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('records the route class in the access log', async () => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const entries: any[] = [];
+    gateway = await startGateway({
+      resolve: async id => (id === VARIANT ? { alias: MODEL, variantId: VARIANT } : null),
+      getLoadedModel: async () => VARIANT,
+      onAccess: entry => entries.push(entry),
+    });
+    await post('/v1/systemone', { model: VARIANT, questions: { q: { type: 'noul' } } });
+    expect(entries.at(-1)).toMatchObject({ routeClass: 'decision', modelAlias: VARIANT });
+  });
+});
+
+describe('gateway path policy', () => {
+  const get = (path: string) => request(gateway.publicPort, path, { method: 'GET' });
+
+  it.each([
+    '/shutdown',
+    '/models/loaded',
+    '/models/load/qwen3-0.6b',
+    '/models/unload/qwen3-0.6b',
+    '/catalogs/local',
+    '/',
+    '//shutdown',
+    '/SHUTDOWN',
+    'http://127.0.0.1/shutdown',
+  ])('does not forward the native management route %s', async (path) => {
+    gateway = await startGateway();
+    const res = await get(path);
+    expect(res.status).toBe(404);
+    expect(upstream.state.hits).toHaveLength(0);
+    const post = await request(gateway.publicPort, path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    expect(post.status).toBe(404);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each([
+    '/v1/%2e%2e/shutdown',
+    '/v1/%2E%2E/shutdown',
+    '/v1/..%2fshutdown',
+    '/v1/%2fshutdown',
+    '/v1/models%5c..%5cshutdown',
+    '/v1/../shutdown',
+    '/v1/./models',
+    '/v1/models/../../shutdown',
+  ])('refuses the encoded or dot-segment spelling %s', async (path) => {
+    gateway = await startGateway();
+    const res = await get(path);
+    expect(res.status).toBe(400);
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it.each(['/v1/models', '//v1//models', '/V1/Models', '/v1/models?x=1', '/status', '/v1/status'])(
+    'still forwards the OpenAI-compatible route %s',
+    async (path) => {
+      gateway = await startGateway();
+      const res = await get(path);
+      expect(res.status).not.toBe(404);
+      expect(res.status).not.toBe(400);
+      expect(upstream.state.hits.length).toBeGreaterThan(0);
+    },
+  );
+
+  it('applies the multipart-only transcription admission to any path that mentions transcriptions', async () => {
+    gateway = await startGateway();
+    for (const path of [
+      '/v1/audio/transcriptions/rank',
+      '/v1/rank/audio/transcriptions',
+      '/v1/audio/transcriptions/systemone',
+      '/v1/audio/transcriptions/embeddings',
+      '/v1/audio/transcriptions/chat/completions',
+    ]) {
+      expect(classifyGatewayRoute(path), path).toBe('speech');
+      const res = await request(gateway.publicPort, path, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'whisper-tiny:1', filename: '/etc/hosts' }),
+      });
+      expect(res.status, path).toBe(415);
+    }
+    expect(upstream.state.hits).toHaveLength(0);
+  });
+
+  it('classifies ranking and decision only on their exact routes', () => {
+    expect(classifyGatewayRoute('/v1/rank')).toBe('rank');
+    expect(classifyGatewayRoute('/V1//Rank/')).toBe('rank');
+    expect(classifyGatewayRoute('/v1/systemone')).toBe('decision');
+    expect(classifyGatewayRoute('/v1/rank/extra')).toBe('other');
+    expect(classifyGatewayRoute('/v1/models/rank')).toBe('models');
   });
 });

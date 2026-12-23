@@ -140,6 +140,37 @@ export function selectEvictions (entries, config, now, options = {}) {
   return plan;
 }
 
+/**
+ * Carry out `plan` one unload at a time.
+ *
+ * The plan was drawn before the first unload started, so each item is asked again just before
+ * its own unload: `skip(item)` for a model that has become busy or pinned since, and
+ * `proceed()` for whether anyone still needs the room (a caller that left while an earlier
+ * unload ran gets no further eviction). An unload that is already running is not cancelled.
+ *
+ * @param {{alias: string, reason: 'idle'|'cap'}[]} plan
+ * @param {object} hooks
+ * @param {(item: {alias: string, reason: 'idle'|'cap'}) => boolean} [hooks.skip]
+ * @param {() => boolean} [hooks.proceed] false stops the plan
+ * @param {(item: {alias: string, reason: 'idle'|'cap'}) => Promise<boolean>|null|undefined} hooks.unload
+ *   resolves true when the model was unloaded; a falsy return means no unload was started
+ * @param {(item: {alias: string, reason: 'idle'|'cap'}) => void} [hooks.onEvicted]
+ * @returns {Promise<{alias: string, reason: 'idle'|'cap'}[]>} the items that were unloaded
+ */
+export async function executeEvictionPlan (plan, { skip, proceed, unload, onEvicted }) {
+  const done = [];
+  for (const item of plan) {
+    if (proceed && !proceed()) break;
+    if (skip && skip(item)) continue;
+    const pending = unload(item);
+    if (pending && await pending) {
+      onEvicted?.(item);
+      done.push(item);
+    }
+  }
+  return done;
+}
+
 /** Human-readable reason for the log and the UI. */
 export function describeEviction (entry, config) {
   const cfg = normalizeEvictionConfig(config);
