@@ -14,13 +14,15 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history is needed for changeset detection
           fetch-depth: 0
+          # changesets/action writes its own ~/.netrc credential for git, so the checkout keeps none
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: 'npm'
@@ -29,7 +31,7 @@ jobs:
         run: npm run ci:deps
 
       - name: Create or update Version Packages PR
-        uses: changesets/action@v1
+        uses: changesets/action@a45c4d594aa4e2c509dc14a9f2b3b67ba3780d0d # v1.9.0
         with:
           # This runs on merge of the version PR and on pushes that need a new version bump PR.
           # It will:

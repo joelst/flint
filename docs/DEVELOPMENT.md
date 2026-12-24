@@ -44,6 +44,8 @@ Spike A (2026-08-10): MSI ~**54 MB** / NSIS ~**38 MB** with bundled Node (~+30 /
 
 **CI:** `cargo check` and Tauri builds require `src-tauri/binaries/node-<triple>` to exist (`externalBin`) and `npm run stage:koffi` to create the native-binding resource tree. Workflows run `npm run ci:deps` (not plain `npm ci`) so the Foundry native cache is restored before staging Node. Before running Cargo directly, stage both Node and koffi; `tauri dev` and `tauri build` stage koffi automatically.
 
+**Workflow actions:** Pin every `uses:` in `.github/workflows/` to a full commit SHA with a trailing version comment (`# v7.0.1`). `dtolnay/rust-toolchain` otherwise selects the toolchain from the ref name, so a SHA pin needs an explicit `toolchain:` input. `.github/dependabot.yml` opens one grouped weekly pull request for the `github-actions` ecosystem to move the pins.
+
 On Windows x64, the staging tests also load the real native binding from an
 isolated flattened resource tree without `node_modules` or `NODE_PATH`.
 The sidecar resolves the bundled koffi entry beside it; development uses the
