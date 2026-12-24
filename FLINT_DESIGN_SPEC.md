@@ -118,7 +118,7 @@ Navigation is grouped as **Build** (Playground, Model Arena, and Benchmark Previ
 
 ## 5. Logging Strategy
 
-**Foundry Local already provides** service logs (typically under `~/.foundry/logs`) and CLI diagnostics.
+**Foundry Local already provides** service logs and CLI diagnostics. Flint points the runtime at its own root, so the native log is `~/.flint/logs/foundry_local_<date>.log`; the separate Foundry CLI keeps its logs under `~/.foundry/logs`.
 
 **GUI approach:**
 
