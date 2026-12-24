@@ -106,28 +106,10 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      - name: Cache Foundry native payload
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: runtime/foundry-native-cache
-          # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
-          # core folder, and the installer skipped the download because the file names existed.
-          # v2 retires the caches that fallback produced.
-          key: foundry-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
-
+      # No actions/cache steps here. A signed release must not restore runtime binaries from a cache an earlier
+      # run could have written, including a run dispatched with another checkout_ref. Both payloads are small.
       - name: Install dependencies
         run: npm run ci:deps
-
-      - name: Save Foundry native payload
-        run: node scripts/hydrate-foundry-native.cjs --save
-
-      - name: Cache bundled Node binary
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: |
-            src-tauri/binaries
-            runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
 
       # Tauri externalBin must exist before build; also stage target triple for cross builds.
       - name: Stage bundled Node (externalBin)
