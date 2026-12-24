@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import { PassThrough } from 'node:stream';
 import { Worker } from 'node:worker_threads';
 import { createGateway, classifyGatewayRoute, respondBuffered } from './gateway.js';
 
@@ -2565,13 +2566,13 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
   );
   const knownModel = async (id: string) => (id === MODEL ? { alias: MODEL, variantId: null } : null);
 
-  it('expires queued stalled non-generative uploads against their intake deadline and releases the validation slot', async () => {
+  it('accepts a complete request while another non-generative upload is stalled', async () => {
     await startRouterUpstream();
     upstream.state.loaded.add(VARIANT);
     gateway = await startGateway({
       resolve: knownModel,
       getLoadedModel: async () => VARIANT,
-      nonGenerativeBodyTimeoutMs: 400,
+      nonGenerativeBodyTimeoutMs: 800,
     });
 
     const stalledUpload = () => {
@@ -2608,15 +2609,96 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       return settled;
     };
 
-    const firstUpload = stalledUpload();
-    const secondUpload = stalledUpload();
-    const [first, second] = await Promise.all([firstUpload, secondUpload]);
-    expect(first.status).toBe(408);
-    expect(second.status).toBe(408);
-    expect(second.at - first.at).toBeLessThan(300);
-    expect(upstream.state.hits).toHaveLength(0);
+    const stalled = stalledUpload();
+    let timer: NodeJS.Timeout | undefined;
+    const completedWhileStalled = await Promise.race([
+      post('/v1/rank', validBody('/v1/rank')),
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 300); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    expect(completedWhileStalled?.status).toBe(200);
+    expect((await stalled).status).toBe(408);
     expect((await post('/v1/rank', validBody('/v1/rank'))).status).toBe(200);
-    expect(upstream.state.hits).toHaveLength(1);
+    expect(upstream.state.hits).toHaveLength(2);
+  });
+
+  it('caps aggregate non-generative request bodies until forwarding completes', async () => {
+    await startRouterUpstream();
+    const payload = validBody('/v1/rank', { extra: 'x'.repeat(512) });
+    const bodyBytes = Buffer.byteLength(JSON.stringify(payload));
+    const loadStarted = Promise.withResolvers<void>();
+    const releaseLoad = Promise.withResolvers<void>();
+    let loaded = false;
+    gateway = await startGateway({
+      maxBufferedBody: bodyBytes + Math.floor(bodyBytes / 2),
+      resolve: knownModel,
+      getLoadedModel: async () => loaded ? VARIANT : null,
+      load: async () => {
+        loadStarted.resolve();
+        await releaseLoad.promise;
+        loaded = true;
+        upstream.state.loaded.add(VARIANT);
+        return VARIANT;
+      },
+    });
+
+    const first = post('/v1/rank', payload);
+    await loadStarted.promise;
+    const overBudgetRequest = post('/v1/rank', payload);
+    let timer: NodeJS.Timeout | undefined;
+    const earlyResponse = await Promise.race([
+      overBudgetRequest,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 300); }),
+    ]);
+    if (timer) clearTimeout(timer);
+
+    releaseLoad.resolve();
+    const [firstResponse, overBudget] = await Promise.all([first, overBudgetRequest]);
+    expect(earlyResponse?.status).toBe(503);
+    expect(overBudget.status).toBe(503);
+    expect(firstResponse.status).toBe(200);
+    expect((await post('/v1/rank', payload)).status).toBe(200);
+    expect(upstream.state.hits).toHaveLength(2);
+  });
+
+  it('rejects excess in-flight non-generative requests instead of growing the validation queue', async () => {
+    await startRouterUpstream();
+    const loadStarted = Promise.withResolvers<void>();
+    const releaseLoad = Promise.withResolvers<void>();
+    const allBuffered = Promise.withResolvers<void>();
+    let validationQueued = 0;
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => null,
+      load: async () => {
+        loadStarted.resolve();
+        await releaseLoad.promise;
+        upstream.state.loaded.add(VARIANT);
+        return VARIANT;
+      },
+      log: (_level, message) => {
+        if (message === 'Gateway validation queued: /v1/rank' && ++validationQueued === 8) {
+          allBuffered.resolve();
+        }
+      },
+    });
+
+    const requests = Array.from({ length: 8 }, () => post('/v1/rank', validBody('/v1/rank')));
+    await Promise.all([loadStarted.promise, allBuffered.promise]);
+    const excessRequest = post('/v1/rank', validBody('/v1/rank'));
+    let timer: NodeJS.Timeout | undefined;
+    const earlyResponse = await Promise.race([
+      excessRequest,
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 300); }),
+    ]);
+    if (timer) clearTimeout(timer);
+
+    releaseLoad.resolve();
+    const excess = await excessRequest;
+    expect(earlyResponse?.status).toBe(503);
+    expect(excess.status).toBe(503);
+    expect((await Promise.all(requests)).every(response => response.status === 200)).toBe(true);
+    expect(upstream.state.hits).toHaveLength(8);
   });
 
   it.each(['/v1/rank', '/v1/systemone'])('parses a small %s body once before lookup', async (path) => {
@@ -2676,10 +2758,7 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
     }
   });
 
-  it.each([
-    ['/v1/rank', true], ['/v1/systemone', true],
-    ['/v1/rank', false], ['/v1/systemone', false],
-  ])('serializes large %s validation and skips only disconnected queued clients (disconnect=%s)', async (path, disconnect) => {
+  it.each(['/v1/rank', '/v1/systemone'])('serializes large %s validation while buffering concurrent clients', async (path) => {
     await startRouterUpstream();
     upstream.state.loaded.add(VARIANT);
     const held = Promise.withResolvers<void>();
@@ -2715,20 +2794,18 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       const payload = validBody(path, { extra: 'x'.repeat(100_000) });
       const first = post(path, payload);
       await held.promise;
-      const second = abortableRequest(path, payload, disconnect);
+      const second = abortableRequest(path, payload);
       await secondQueued.promise;
       const incoming = await second.received;
-      expect(incoming.readableFlowing).not.toBe(true);
-      expect(incoming.listenerCount('data')).toBe(0);
+      expect(incoming.readableEnded).toBe(true);
       expect(workers).toBe(1);
-      if (disconnect) await second.abort();
       release();
       expect((await first).status).toBe(200);
-      if (!disconnect) expect((await second.settled).status).toBe(200);
-      // This response is also a barrier behind the possibly abandoned queue entry.
+      expect((await second.settled).status).toBe(200);
+      // This response is also a barrier behind the possibly abandoned validation entry.
       expect((await post(path, payload)).status).toBe(200);
-      expect(workers).toBe(disconnect ? 2 : 3);
-      expect(upstream.state.hits).toHaveLength(disconnect ? 2 : 3);
+      expect(workers).toBe(3);
+      expect(upstream.state.hits).toHaveLength(3);
     } finally {
       release?.();
       exit.mockRestore();
@@ -2985,43 +3062,62 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
   });
 
   it.each(['/v1/rank', '/v1/systemone'])('keeps the activity lease for %s until upstream completion after client disconnect', async (path) => {
-    await new Promise(resolve => upstream.server.close(resolve));
-    const responseStarted = Promise.withResolvers<void>();
     const completed = Promise.withResolvers<void>();
     const events: Array<[string, string]> = [];
-    let finishResponse!: () => void;
-    let upstreamResponseClosedEarly = false;
-    upstream = await startUpstream((_req, res) => {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.write('{"result":');
-      res.on('close', () => {
-        if (!res.writableEnded) upstreamResponseClosedEarly = true;
-      });
-      finishResponse = () => res.end('"done"}');
-      responseStarted.resolve();
+    let accessCompleted = false;
+    const requestStarted = Promise.withResolvers<void>();
+    const upstreamRequest = new PassThrough();
+    const upstreamResponse = new PassThrough() as PassThrough & {
+      statusCode: number;
+      headers: Record<string, string>;
+    };
+    upstreamResponse.statusCode = 200;
+    upstreamResponse.headers = { 'content-type': 'application/json' };
+    const destroy = vi.spyOn(upstreamRequest, 'destroy').mockImplementation((error?: Error) => {
+      queueMicrotask(() => upstreamRequest.emit('error', error ?? new Error('upstream request destroyed')));
+      return upstreamRequest;
     });
-    upstream.state.loaded.add(VARIANT);
     gateway = await startGateway({
       resolve: knownModel,
       getLoadedModel: async () => VARIANT,
       onActivity: (model, phase) => { events.push([model, phase]); },
-      onAccess: completed.resolve,
+      onAccess: () => {
+        accessCompleted = true;
+        completed.resolve();
+      },
     });
+    const originalRequest = http.request.bind(http) as (...args: any[]) => http.ClientRequest;
+    const requestSpy = vi.spyOn(http, 'request').mockImplementation((...args: any[]) => {
+      const options = args[0];
+      if (options && typeof options === 'object'
+          && 'port' in options && Number(options.port) === upstream.port) {
+        requestStarted.resolve();
+        return upstreamRequest as unknown as http.ClientRequest;
+      }
+      return originalRequest(...args);
+    });
+    try {
+      const client = abortableRequest(path, validBody(path));
+      await requestStarted.promise;
+      upstreamRequest.emit('response', upstreamResponse);
+      await client.abort();
 
-    const client = abortableRequest(path, validBody(path));
-    await responseStarted.promise;
-    await client.abort();
+      expect(destroy).not.toHaveBeenCalled();
+      expect(accessCompleted).toBe(false);
+      expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
+        events.filter(([, phase]) => phase === 'end').length + 1,
+      );
 
-    expect(upstreamResponseClosedEarly).toBe(false);
-    expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
-      events.filter(([, phase]) => phase === 'end').length + 1,
-    );
-
-    finishResponse();
-    await completed.promise;
-    expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
-      events.filter(([, phase]) => phase === 'end').length,
-    );
+      upstreamResponse.end('{"result":"done"}');
+      await completed.promise;
+      expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
+        events.filter(([, phase]) => phase === 'end').length,
+      );
+    } finally {
+      if (!upstreamResponse.writableEnded) upstreamResponse.end('{"result":"done"}');
+      await completed.promise;
+      requestSpy.mockRestore();
+    }
   });
 
   it.each(['/v1/rank', '/v1/systemone'])('replays %s under the variant it sent when the model is evicted between the load and the forward, asking for the same task again', async (path) => {

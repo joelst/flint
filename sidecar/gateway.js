@@ -55,6 +55,7 @@ import {
 /** Upstream is on loopback, so a long timeout only ever means the model is thinking. */
 const UPSTREAM_TIMEOUT_MS = 0; // no timeout: generation can legitimately run for minutes
 const DEFAULT_NON_GENERATIVE_BODY_TIMEOUT_MS = 30_000; // body intake only; inference remains unbounded
+const MAX_NON_GENERATIVE_IN_FLIGHT = 8; // includes requests waiting on model loads and inference
 const MULTIPART_MODEL_PEEK_BYTES = 16 * 1024;
 const MULTIPART_MODEL_MAX_CHARS = 256;
 // Usage is a small top-level object in OpenAI chat responses. Keep its independent
@@ -279,8 +280,13 @@ export function createGateway (options) {
   // A cold load is memory-bound, not CPU-bound: two at once can exhaust VRAM and fail both.
   // One at a time, queued.
   let loadChain = Promise.resolve();
+  // One slow upload uses only one of eight request slots; worker validation and retained bodies
+  // have separate bounds so requests waiting on inference cannot accumulate unbounded copies.
   let validationChain = Promise.resolve();
   let validationWorker = null;
+  let nonGenerativeInFlight = 0;
+  let nonGenerativeBufferedBytes = 0;
+  const nonGenerativeReservationReleases = new WeakMap();
 
   let generation = 0; // bumped on stop, so a load resolving late cannot trigger a replay
   let boundPort = null; // actual port, which differs from publicPort when 0 was requested
@@ -381,26 +387,57 @@ export function createGateway (options) {
 
   async function readNonGenerative (req, res, mayAutoload) {
     const gen = generation;
-    const intakeDeadline = Date.now() + nonGenerativeBodyTimeout;
-    const previous = validationChain;
-    let release;
-    validationChain = new Promise(resolve2 => { release = resolve2; });
-    // Queue IncomingMessages before buffering, so a backlog cannot retain 32 MiB per client.
-    // Their unread streams retain normal HTTP/socket backpressure rather than body copies.
-    try { log('debug', `Gateway validation queued: ${req.url}`); } catch { /* diagnostic only */ }
-    await previous;
+    if (nonGenerativeInFlight >= MAX_NON_GENERATIVE_IN_FLIGHT) {
+      res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError('Too many ranking and decision requests are in flight. Try again shortly.', 'server_error'));
+      req.resume();
+      return ABORTED;
+    }
+
+    nonGenerativeInFlight += 1;
+    let reservedBytes = 0;
+    let transferred = false;
+    let released = false;
+    const releaseReservation = () => {
+      if (released) return;
+      released = true;
+      nonGenerativeInFlight -= 1;
+      nonGenerativeBufferedBytes -= reservedBytes;
+    };
+
     try {
       if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
-      const remainingTimeout = intakeDeadline - Date.now();
-      if (remainingTimeout <= 0) return timeoutBodyReception(req, res);
-      const body = await maybeBufferBody(req, res, mayAutoload, remainingTimeout);
+      const body = await maybeBufferBody(
+        req,
+        res,
+        mayAutoload,
+        nonGenerativeBodyTimeout,
+        (bytes) => {
+          if (nonGenerativeBufferedBytes + bytes > bufferedBodyLimit) return false;
+          nonGenerativeBufferedBytes += bytes;
+          reservedBytes += bytes;
+          return true;
+        },
+      );
       if (body === ABORTED) return ABORTED;
-      const prepared = body === null ? null : await prepareNonGenerative(req, res, body);
-      return prepared === ABORTED
-        ? ABORTED
-        : { body: body === null ? null : prepared?.fields ?? '', prepared };
+
+      const previous = validationChain;
+      let releaseValidation;
+      validationChain = new Promise(resolve2 => { releaseValidation = resolve2; });
+      try {
+        try { log('debug', `Gateway validation queued: ${req.url}`); } catch { /* diagnostic only */ }
+        await previous;
+        if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
+        const prepared = body === null ? null : await prepareNonGenerative(req, res, body);
+        if (prepared === ABORTED) return ABORTED;
+        nonGenerativeReservationReleases.set(req, releaseReservation);
+        transferred = true;
+        return { body: body === null ? null : prepared?.fields ?? '', prepared };
+      } finally {
+        releaseValidation();
+      }
     } finally {
-      release();
+      if (!transferred) releaseReservation();
     }
   }
 
@@ -410,7 +447,7 @@ export function createGateway (options) {
     const gen = generation;
     const abandoned = () => gen !== generation || res.destroyed || res.writableEnded;
     // No smaller route-specific body cap: large answer sets, whitespace, duplicate keys and
-    // unknown fields may be valid. The read slot bounds this to one worker per gateway.
+    // unknown fields may be valid. The validation chain bounds this to one worker per gateway.
     if (abandoned()) return ABORTED;
     const prepared = await new Promise((resolve2, reject) => {
       const worker = new Worker(new URL(import.meta.url), {
@@ -444,6 +481,11 @@ export function createGateway (options) {
     try {
       return await handleAdmittedRequest(req, res);
     } finally {
+      const releaseReservation = nonGenerativeReservationReleases.get(req);
+      if (releaseReservation) {
+        nonGenerativeReservationReleases.delete(req);
+        releaseReservation();
+      }
       completeAdmission?.();
     }
   }
@@ -881,9 +923,10 @@ export function createGateway (options) {
    * Read bounded JSON chat, embeddings, ranking and decision bodies. The first two feed the
    * local SDK fallback; the last two must name their model so the request can hold an activity
    * lease. Other JSON requests are buffered only when this caller may autoload and replay them.
+   * @param {(bytes: number) => boolean} [reserveChunk]
    * @returns {Promise<string|null|typeof ABORTED>}
    */
-  function maybeBufferBody (req, res, mayAutoload, bodyTimeoutMs = 0) {
+  function maybeBufferBody (req, res, mayAutoload, bodyTimeoutMs = 0, reserveChunk) {
     const contentType = Array.isArray(req.headers['content-type'])
       ? req.headers['content-type'][0]
       : req.headers['content-type'];
@@ -976,6 +1019,18 @@ export function createGateway (options) {
           }
 
           req.resume(); // drain rather than stall; the close header bounds how much arrives
+          finish(ABORTED);
+          return;
+        }
+        if (reserveChunk && !reserveChunk(chunk.length)) {
+          if (!res.headersSent) {
+            res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+            res.end(openAiError(
+              'Too much ranking and decision request data is already in flight. Try again shortly.',
+              'server_error',
+            ));
+          }
+          req.resume();
           finish(ABORTED);
           return;
         }
