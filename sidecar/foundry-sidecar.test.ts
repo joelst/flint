@@ -2949,6 +2949,16 @@ describe('foundry-sidecar command schema validation', () => {
     expect(String(uninitDecide.error)).not.toContain('Unknown command');
   });
 
+  it('rejects deeply nested decision data before the sidecar initialization guard', async () => {
+    const nested = `${'['.repeat(20_000)}0${']'.repeat(20_000)}`;
+    proc.stdin.write(
+      `{"id":61,"cmd":"decide","model":"m","questions":{"q":{"type":"noul","extra":${nested}}},"temperature":1}\n`,
+    );
+    const res = await waitForLine(proc, (msg) => msg.id === 61);
+    expect(String(res.error)).toMatch(/nested too deeply to serialize/i);
+    expect(String(res.error)).not.toContain('not initialized');
+  });
+
   it('rejects cancelChatRequest with non-numeric requestId', async () => {
     proc.stdin.write(`${JSON.stringify({ id: 14, cmd: 'cancelChatRequest', requestId: 'not-a-number' })}\n`);
     const res = await waitForLine(proc, (msg) => msg.id === 14);
@@ -6004,6 +6014,7 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       "  dispose() { note('rank-session-disposed'); }",
       '}',
       'class FakeDecisionSession {',
+      "  constructor(model) { note('decision-session-created:' + model.id); }",
       '  async decide(request) {',
       "    note('decide:' + JSON.stringify(request));",
       "    return { model: 'fake-rank-variant', answers: { q: { type: 'noul', noul: 1 } }, usage: { billing_units: 1 } };",
@@ -6149,6 +6160,7 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
     const res = await decided;
     expect(res.ok).toBe(true);
     expect(events()).toContain('variant-selected:fake-decision-variant:1');
+    expect(events()).toContain('decision-session-created:fake-decision-variant:1');
     expect(events()).toContain('decision-session-disposed');
   }, 30000);
 

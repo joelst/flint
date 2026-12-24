@@ -2565,47 +2565,55 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
   );
   const knownModel = async (id: string) => (id === MODEL ? { alias: MODEL, variantId: null } : null);
 
-  it('times out a stalled non-generative upload and releases the validation slot', async () => {
+  it('expires queued stalled non-generative uploads against their intake deadline and releases the validation slot', async () => {
     await startRouterUpstream();
     upstream.state.loaded.add(VARIANT);
     gateway = await startGateway({
       resolve: knownModel,
       getLoadedModel: async () => VARIANT,
-      nonGenerativeBodyTimeoutMs: 120,
+      nonGenerativeBodyTimeoutMs: 400,
     });
 
-    const status = await new Promise<number>((resolve, reject) => {
+    const stalledUpload = () => {
       let interval: NodeJS.Timeout;
-      const deadline = setTimeout(() => {
-        clearInterval(interval);
-        req.destroy();
-        reject(new Error('The incomplete upload did not time out.'));
-      }, 2000);
-      const req = http.request({
-        host: '127.0.0.1',
-        port: gateway.publicPort,
-        path: '/v1/rank',
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'content-length': '100000',
-        },
-      }, (res) => {
-        clearTimeout(deadline);
-        clearInterval(interval);
-        res.resume();
-        res.once('end', () => resolve(res.statusCode ?? 0));
+      const settled = new Promise<{ status: number, at: number }>((resolve, reject) => {
+        const deadline = setTimeout(() => {
+          clearInterval(interval);
+          req.destroy();
+          reject(new Error('The incomplete upload did not time out.'));
+        }, 2000);
+        const req = http.request({
+          host: '127.0.0.1',
+          port: gateway.publicPort,
+          path: '/v1/rank',
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': '100000',
+          },
+        }, (res) => {
+          clearTimeout(deadline);
+          clearInterval(interval);
+          res.resume();
+          res.once('end', () => resolve({ status: res.statusCode ?? 0, at: Date.now() }));
+        });
+        req.once('error', (error) => {
+          clearTimeout(deadline);
+          clearInterval(interval);
+          reject(error);
+        });
+        req.write('{');
+        interval = setInterval(() => req.write(' '), 20);
       });
-      req.once('error', (error) => {
-        clearTimeout(deadline);
-        clearInterval(interval);
-        reject(error);
-      });
-      req.write('{');
-      interval = setInterval(() => req.write(' '), 20);
-    });
+      return settled;
+    };
 
-    expect(status).toBe(408);
+    const firstUpload = stalledUpload();
+    const secondUpload = stalledUpload();
+    const [first, second] = await Promise.all([firstUpload, secondUpload]);
+    expect(first.status).toBe(408);
+    expect(second.status).toBe(408);
+    expect(second.at - first.at).toBeLessThan(300);
     expect(upstream.state.hits).toHaveLength(0);
     expect((await post('/v1/rank', validBody('/v1/rank'))).status).toBe(200);
     expect(upstream.state.hits).toHaveLength(1);
@@ -2750,6 +2758,38 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
     expect(tasks).toEqual([path === '/v1/rank' ? 'ranking' : 'decision']);
     expect(upstream.state.hits).toHaveLength(1);
     expect(JSON.parse(upstream.state.hits[0].body)).toMatchObject({ ...validBody(path), model: VARIANT });
+  });
+
+  it('moves a versionless request activity booking to its resolved variant before loading', async () => {
+    await startRouterUpstream();
+    const requested = 'fake-model-cpu';
+    const nextVariant = 'fake-model-cpu:2';
+    const events: string[] = [];
+    gateway = await startGateway({
+      resolve: async (id) => (id === requested ? { alias: MODEL, variantId: nextVariant } : null),
+      getLoadedModel: async () => null,
+      onActivity: (model, phase) => {
+        events.push(`${phase}:${model}`);
+        return `${phase}:${model}`;
+      },
+      load: async (_alias, variantId) => {
+        events.push(`load:${variantId}`);
+        upstream.state.loaded.add(nextVariant);
+        return nextVariant;
+      },
+    });
+
+    const res = await post('/v1/systemone', validBody('/v1/systemone', { model: requested }));
+
+    expect(res.status).toBe(200);
+    expect(events).toEqual([
+      `start:${requested}`,
+      `start:${nextVariant}`,
+      `end:${requested}`,
+      `load:${nextVariant}`,
+      `end:${nextVariant}`,
+    ]);
+    expect(JSON.parse(upstream.state.hits[0].body).model).toBe(nextVariant);
   });
 
   it.each(['/v1/rank', '/v1/systemone'])('does not reload a resident model for %s', async (path) => {

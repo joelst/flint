@@ -26,7 +26,7 @@ End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node
 |---|---|
 | Stage script | `npm run ensure:node` → `scripts/ensure-bundled-node.cjs` |
 | Binary (gitignored) | `src-tauri/binaries/node-<target-triple>[.exe]` |
-| Version pin | `NODE_BUNDLE_VERSION` (default `26.15.1`) or `src-tauri/binaries/node.VERSION` after stage |
+| Version pin | `NODE_BUNDLE_VERSION` (default `26.15.1`) or `src-tauri/binaries/node-<target-triple>.VERSION` after stage |
 | App selection | Prefer bundled → fall back to PATH `node` (dev) |
 | Override (build-time) | `VITE_FLINT_NODE_RUNTIME=auto\|bundled\|path` |
 

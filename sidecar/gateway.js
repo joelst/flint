@@ -381,6 +381,7 @@ export function createGateway (options) {
 
   async function readNonGenerative (req, res, mayAutoload) {
     const gen = generation;
+    const intakeDeadline = Date.now() + nonGenerativeBodyTimeout;
     const previous = validationChain;
     let release;
     validationChain = new Promise(resolve2 => { release = resolve2; });
@@ -390,7 +391,9 @@ export function createGateway (options) {
     await previous;
     try {
       if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
-      const body = await maybeBufferBody(req, res, mayAutoload, nonGenerativeBodyTimeout);
+      const remainingTimeout = intakeDeadline - Date.now();
+      if (remainingTimeout <= 0) return timeoutBodyReception(req, res);
+      const body = await maybeBufferBody(req, res, mayAutoload, remainingTimeout);
       if (body === ABORTED) return ABORTED;
       const prepared = body === null ? null : await prepareNonGenerative(req, res, body);
       return prepared === ABORTED
@@ -983,15 +986,19 @@ export function createGateway (options) {
       req.on('aborted', () => finish(ABORTED));
       if (bodyTimeoutMs > 0) {
         timer = setTimeout(() => {
-          if (!res.destroyed && !res.writableEnded && !res.headersSent) {
-            res.writeHead(408, { 'content-type': 'application/json', connection: 'close' });
-            res.end(openAiError('Request body timed out.', 'invalid_request_error'));
-          }
-          finish(ABORTED);
-          req.pause();
+          finish(timeoutBodyReception(req, res));
         }, bodyTimeoutMs);
       }
     });
+  }
+
+  function timeoutBodyReception (req, res) {
+    if (!res.destroyed && !res.writableEnded && !res.headersSent) {
+      res.writeHead(408, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError('Request body timed out.', 'invalid_request_error'));
+    }
+    req.pause();
+    return ABORTED;
   }
 
   function normalizeChatRequestPenalties (url, body) {

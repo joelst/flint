@@ -14,6 +14,7 @@ export const DECISION_MAX_CRITERIA = 255;
 /** Serialized size of `context`, `state`, instructions and criteria combined. */
 export const STRUCTURED_MAX_JSON_CHARS = 64 * 1024;
 export const STRUCTURED_MAX_DEPTH = 12;
+const SERIALIZATION_MAX_DEPTH = 4096;
 export const DECISION_QUESTION_TYPES = /** @type {const} */ (['noul', 'choice', 'score']);
 
 /**
@@ -143,6 +144,37 @@ function structuredSizeError (parts, label) {
 }
 
 /**
+ * Keep serializer depth bounded without recursively walking caller-controlled data.
+ * @param {unknown[]} parts
+ * @param {string} label
+ * @returns {string|null}
+ */
+function structuredDepthError (parts, label) {
+  const stack = parts.map(value => ({ value, depth: 0 }));
+  while (stack.length) {
+    const frame = stack.pop();
+    if (!frame) continue;
+    const { value, depth } = frame;
+    if (typeof value !== 'object' || value === null) continue;
+    if (depth >= SERIALIZATION_MAX_DEPTH) {
+      return `${label} is nested too deeply to serialize (maximum ${SERIALIZATION_MAX_DEPTH} levels)`;
+    }
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) {
+        stack.push({ value: value[index], depth: depth + 1 });
+      }
+    } else if (isPlainObject(value)) {
+      for (const key in value) {
+        if (Object.hasOwn(value, key)) stack.push({ value: value[key], depth: depth + 1 });
+      }
+    } else {
+      return `${label} must contain only plain JSON objects`;
+    }
+  }
+  return null;
+}
+
+/**
  * Ranking models accept a temperature in (0, 100]; decision models accept exactly 1.0.
  *
  * @param {unknown} temperature
@@ -233,7 +265,16 @@ export function decisionPayloadError (payload) {
     const error = structuredValueError(payload.state, 'state');
     if (error) return error;
   }
-  return temperatureError(payload.temperature, true);
+  const temperature = temperatureError(payload.temperature, true);
+  if (temperature) return temperature;
+  const depthError = structuredDepthError([questions, payload.state], 'decision request');
+  if (depthError) return depthError;
+  try {
+    JSON.stringify(payload);
+  } catch {
+    return 'decision request is nested too deeply or cannot be serialized';
+  }
+  return null;
 }
 
 /**
