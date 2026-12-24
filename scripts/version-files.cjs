@@ -12,12 +12,17 @@ function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+// TOML lets a table header be indented, pad its brackets and carry a trailing comment, and `[[x]]`
+// opens an array of tables; all of them end the [package] body.
+const PACKAGE_HEADER = /^[ \t]*\[[ \t]*package[ \t]*\][ \t]*(?:#[^\r\n]*)?$/m;
+const TABLE_HEADER = /^[ \t]*\[\[?[^\]\r\n]+\]\]?[ \t]*(?:#[^\r\n]*)?$/m;
+
 /** Offsets of the body of the [package] table: after its header, up to the next table header. */
 function cargoPackageBody(text) {
-  const header = /^\[package\][ \t]*$/m.exec(text);
+  const header = PACKAGE_HEADER.exec(text);
   if (!header) return null;
   const start = header.index + header[0].length;
-  const next = text.slice(start).search(/^\[[^\]]+\][ \t]*$/m);
+  const next = text.slice(start).search(TABLE_HEADER);
   return { start, end: next === -1 ? text.length : start + next };
 }
 
@@ -26,9 +31,9 @@ function readCargoPackage(text) {
   const bounds = cargoPackageBody(text);
   if (!bounds) return null;
   const body = text.slice(bounds.start, bounds.end);
-  const name = /^[ \t]*name[ \t]*=[ \t]*"([^"]+)"/m.exec(body);
-  const version = /^[ \t]*version[ \t]*=[ \t]*"([^"]+)"/m.exec(body);
-  return { name: name ? name[1] : null, version: version ? version[1] : null };
+  const name = /^[ \t]*name[ \t]*=[ \t]*(["'])([^"'\r\n]+)\1/m.exec(body);
+  const version = /^[ \t]*version[ \t]*=[ \t]*(["'])([^"'\r\n]+)\1/m.exec(body);
+  return { name: name ? name[2] : null, version: version ? version[2] : null };
 }
 
 /** Only the [package] version changes; a dependency's `version = "..."` is never touched. */
@@ -36,9 +41,9 @@ function setCargoPackageVersion(text, version) {
   const bounds = cargoPackageBody(text);
   if (!bounds) return null;
   const body = text.slice(bounds.start, bounds.end);
-  const pattern = /^([ \t]*version[ \t]*=[ \t]*)"[^"]*"/m;
+  const pattern = /^([ \t]*version[ \t]*=[ \t]*)(["'])[^"'\r\n]*\2/m;
   if (!pattern.test(body)) return null;
-  const updated = body.replace(pattern, (_match, prefix) => `${prefix}"${version}"`);
+  const updated = body.replace(pattern, (_match, prefix, quote) => `${prefix}${quote}${version}${quote}`);
   return text.slice(0, bounds.start) + updated + text.slice(bounds.end);
 }
 

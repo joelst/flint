@@ -124,6 +124,23 @@ describe('Cargo.toml version', () => {
     expect(setCargoPackageVersion('[dependencies]\nserde = "1"\n', '0.12.0')).toBeNull();
   });
 
+  it('accepts the header and value spellings TOML allows', () => {
+    const commented = '[package] # application metadata\nname = "flint" # the app\nversion = "0.11.0" # bumped by sync\n\n[dependencies] # runtime\nserde = "1"\n';
+    expect(readCargoPackage(commented)).toEqual({ name: 'flint', version: '0.11.0' });
+    expect(setCargoPackageVersion(commented, '0.12.0')).toBe(commented.replace('0.11.0', '0.12.0'));
+    const padded = "  [ package ]\t# padded\nname = 'flint'\nversion = '0.11.0'\n";
+    expect(readCargoPackage(padded)).toEqual({ name: 'flint', version: '0.11.0' });
+    expect(setCargoPackageVersion(padded, '0.12.0')).toBe(padded.replace('0.11.0', '0.12.0'));
+  });
+
+  it('ends the [package] body at a commented, indented or array-of-tables header', () => {
+    for (const header of ['[dependencies] # runtime', '[[bin]]', '  [ target.x ]  ', '[[bin]] # entry']) {
+      const text = `[package]\nname = "flint"\n${header}\nversion = "9.9.9"\n`;
+      expect(readCargoPackage(text), header).toEqual({ name: 'flint', version: null });
+      expect(setCargoPackageVersion(text, '0.12.0'), header).toBeNull();
+    }
+  });
+
   it('keeps CRLF line endings', () => {
     const crlf = toEol(cargoToml('0.11.0'), '\r\n');
     expect(readCargoPackage(crlf)).toEqual({ name: 'flint', version: '0.11.0' });
