@@ -16,6 +16,8 @@ For signed release pipeline setup, see [RELEASE.md](./RELEASE.md).
 
 `npm install` runs the Foundry Local SDK install script, which downloads the ONNX Runtime / ORT-GenAI libraries into `node_modules/foundry-local-sdk/prebuilds/<platform>/`, next to the `foundry_local` native the package itself ships. Release builds also run `npm run ensure:foundry` so missing native assets fail before packaging. In CI, `npm run ci:deps` restores `runtime/foundry-native-cache` into that directory before the install script runs; the cache records the SDK and runtime versions it was saved from and a restore that does not match them is refused.
 
+`npm ci --ignore-scripts` skips that download, and `npm ci` replaces `node_modules`, discarding any native payload already in `node_modules/foundry-local-sdk/prebuilds/`. After either, run `npm run ensure:foundry` to restore it. On macOS the check also reads the ONNX Runtime dylib's Mach-O install-name version, so a payload left from an older SDK is rejected rather than reused.
+
 ### Bundled Node runtime (Spike A)
 
 End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node`), so PATH Node is not required when the package is complete.
@@ -24,7 +26,7 @@ End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node
 |---|---|
 | Stage script | `npm run ensure:node` → `scripts/ensure-bundled-node.cjs` |
 | Binary (gitignored) | `src-tauri/binaries/node-<target-triple>[.exe]` |
-| Version pin | `NODE_BUNDLE_VERSION` (default `22.23.5`) or `src-tauri/binaries/node.VERSION` after stage |
+| Version pin | `NODE_BUNDLE_VERSION` (default `26.15.1`) or `src-tauri/binaries/node-<target-triple>.VERSION` after stage |
 | App selection | Prefer bundled → fall back to PATH `node` (dev) |
 | Override (build-time) | `VITE_FLINT_NODE_RUNTIME=auto\|bundled\|path` |
 
@@ -65,7 +67,7 @@ Supported Foundry core layouts today: `win32-x64`, `win32-arm64`, `linux-x64`, `
 | `npm run ensure:foundry` | Ensure Foundry cores for host or build target |
 | `npm run ensure:node` | Download/stage bundled Node for Tauri externalBin |
 | `npm run stage:koffi` | Stage native koffi packages required by Tauri resources and Windows x64 CUDA setup |
-| `npm run smoke:node` | Prove staged Node 22 + foundry-local-sdk native load |
+| `npm run smoke:node` | Prove staged Node 26 + foundry-local-sdk native load |
 | `npm run tauri dev` | Dev app (hot reload + sidecar) |
 | `npm run check` | Svelte/TS check |
 | `npm run check:watch` | Watch mode type check |

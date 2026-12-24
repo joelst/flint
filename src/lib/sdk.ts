@@ -3,6 +3,12 @@ import { isPoolEntryResident, retainKnownResidency } from './pool-residency';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Command } from '@tauri-apps/plugin-shell';
+import type {
+  DecisionRequest as FoundryDecisionRequest,
+  DecisionResult,
+  RankingRequest as FoundryRankingRequest,
+  RankingResult,
+} from 'foundry-local-sdk';
 import {
   SIDECAR_PROTOCOL_VERSION,
   type LaneName,
@@ -31,6 +37,8 @@ import {
   shellProgramForNodeMode,
   type NodeRuntimeMode,
 } from './sidecar-paths';
+import { isChatCapableModel } from './endpoint-model-classification';
+import { decisionPayloadError, rankingPayloadError } from '../../sidecar/non-generative-requests.js';
 import { readRuntimeGpu } from './runtime-gpu';
 import { initPayloadForSharedHost, type SharedHostInitPayload } from './shared-host';
 import {
@@ -38,6 +46,8 @@ import {
   type ProgressStallWatchdog,
 } from './progress-stall';
 export type {
+  DecisionResult,
+  RankingResult,
   LaneName,
   EndpointProfile,
   EpInfo,
@@ -81,7 +91,7 @@ export {
 } from './operation-outcome';
 
 // Sidecar-based implementation for clean production builds.
-// We never import 'foundry-local-sdk' in the web bundle.
+// We never runtime-import 'foundry-local-sdk' in the web bundle.
 // All heavy work (including Node natives) happens in the sidecar process.
 // Path layout helpers live in sidecar-paths.ts (unit-tested).
 
@@ -1687,6 +1697,9 @@ async function performInitializeSDK(config: Partial<any>): Promise<boolean> {
   }
 }
 
+let nextPoolStatusRequestId = 0;
+let lastPublishedPoolStatusRequestId = 0;
+
 export async function refreshModels(
   onProgress?: (epName: string, percent: number) => void,
   onStall?: () => void,
@@ -1752,14 +1765,10 @@ export async function refreshModels(
 
     // Refresh pool detail + memory stats
     try {
+      const requestId = ++nextPoolStatusRequestId;
       const ps = await send('poolStatus');
       if (ps.result) {
-        const pool = ps.result.models ?? [];
-        sdkState.update((state) => ({
-          ...state,
-          ...projectPool(retainKnownResidency(pool, state.pool), state.models),
-          poolStats: mapPoolStats(ps.result),
-        }));
+        publishPoolStatus(ps.result, requestId);
       }
     } catch (e) {
       console.warn('[sdk] poolStatus refresh failed', e);
@@ -2150,15 +2159,22 @@ export async function shutdownWsl(): Promise<void> {
 }
 
 export async function pollPoolStatus(): Promise<void> {
+  const requestId = ++nextPoolStatusRequestId;
   const ps = await send('poolStatus');
   if (ps?.result) {
-    const pool = ps.result.models ?? [];
-    sdkState.update((state) => ({
-      ...state,
-      ...projectPool(retainKnownResidency(pool, state.pool), state.models),
-      poolStats: mapPoolStats(ps.result),
-    }));
+    publishPoolStatus(ps.result, requestId);
   }
+}
+
+function publishPoolStatus(result: any, requestId: number) {
+  if (requestId < lastPublishedPoolStatusRequestId) return;
+  lastPublishedPoolStatusRequestId = requestId;
+  const pool = result.models ?? [];
+  sdkState.update((state) => ({
+    ...state,
+    ...projectPool(retainKnownResidency(pool, state.pool), state.models),
+    poolStats: mapPoolStats(result),
+  }));
 }
 
 // Keep evicted entries in the monitor, but not in loaded flags or lane selection.
@@ -2837,6 +2853,30 @@ export async function embedTexts(model: string, inputs: string[]): Promise<any> 
   return res.result;
 }
 
+/** The model is selected separately at the IPC boundary, not inside the SDK request. */
+export type RankingRequest = Omit<FoundryRankingRequest, 'model'>;
+export type DecisionRequest = Omit<FoundryDecisionRequest, 'model'>;
+
+/**
+ * Rank candidate answers with a Foundry Local `ranking` model (SDK 2.5.0+). The request is
+ * checked with the sidecar's own rules first, so a malformed one fails here instead of after
+ * the model has been loaded.
+ */
+export async function rankCandidates(model: string, request: RankingRequest, variantId?: string): Promise<RankingResult> {
+  const problem = rankingPayloadError(request);
+  if (problem) throw new Error(`Cannot rank: ${problem}.`);
+  const res = await send('rankCandidates', { ...request, model, ...(variantId !== undefined ? { variantId } : {}) });
+  return res.result as RankingResult;
+}
+
+/** Answer typed questions (choice, score or noul) with a Foundry Local `decision` model (SDK 2.5.0+). */
+export async function decide(model: string, request: DecisionRequest, variantId?: string): Promise<DecisionResult> {
+  const problem = decisionPayloadError(request);
+  if (problem) throw new Error(`Cannot decide: ${problem}.`);
+  const res = await send('decide', { ...request, model, ...(variantId !== undefined ? { variantId } : {}) });
+  return res.result as DecisionResult;
+}
+
 /** The four turn wrappers Foundry substitutes `{Content}` into when building a prompt. */
 export interface PromptTemplate {
   system: string;
@@ -2862,6 +2902,8 @@ export interface InspectFolderResult {
   ok: boolean;
   reasons: string[];
   warnings: string[];
+  /** Next steps for a folder that cannot be imported as it stands (conversion, other runtime). */
+  hints?: string[];
   detected: {
     architecture: string | null;
     contextLength: number | null;
@@ -3214,7 +3256,10 @@ export async function getRecommendedStarterModels(count: number = 3): Promise<Mo
       const alias = (m.alias || '').toLowerCase();
       const sizeMb = m.size || 0;
       const isSmall = sizeMb > 0 ? sizeMb < (hasAccel ? 4500 : 2500) : /0\.5b|1b|1\.5b|2b|3b|mini|tiny|small|phi-?3|qwen2\.?5-0/i.test(alias);
-      return isSmall && !alias.includes('embedding') && !alias.includes('whisper');
+      return isSmall
+        && !alias.includes('embedding')
+        && !alias.includes('whisper')
+        && isChatCapableModel(m);
     });
 
     candidates.sort((a: any, b: any) => {

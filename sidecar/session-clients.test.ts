@@ -2,7 +2,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   createSessionChatClient,
+  createSessionDecisionClient,
   createSessionEmbeddingClient,
+  createSessionRankingClient,
   disposeSession,
   mergeCleanupFailure,
   mergeSessionCleanupFailure,
@@ -1406,5 +1408,82 @@ describe('session client malformed output redaction', () => {
     // 'e-acute + slightly-smiling-face' is 3 UTF-16 code units but 6 UTF-8 bytes.
     const message = await messageOf(() => client.generateEmbeddings(['x']));
     expect(message).toContain('(6 bytes)');
+  });
+});
+
+describe('one-shot ranking and decision session clients', () => {
+  it('returns null when the SDK build lacks the session class', () => {
+    expect(createSessionRankingClient({ id: 'm' }, {})).toBeNull();
+    expect(createSessionDecisionClient({ id: 'm' }, undefined)).toBeNull();
+  });
+
+  it('runs rank on a fresh session built from the model and disposes it afterwards', async () => {
+    const events: string[] = [];
+    const model = { id: 'clm-v0.1-8b' };
+    class RankingSession {
+      constructor (m: unknown) { events.push(`new:${m === model}`); }
+      async rank (request: unknown) {
+        events.push(`rank:${JSON.stringify(request)}`);
+        return { model: 'clm', ranked: [] };
+      }
+      dispose () { events.push('dispose'); }
+    }
+    const client = createSessionRankingClient(model, { RankingSession })!;
+    await expect(client.rank({ answers: ['a'] })).resolves.toEqual({ model: 'clm', ranked: [] });
+    expect(events).toEqual(['new:true', 'rank:{"answers":["a"]}', 'dispose']);
+  });
+
+  it('runs decide the same way', async () => {
+    const disposed: unknown[] = [];
+    class DecisionSession {
+      async decide () { return { model: 'kev', answers: {}, usage: { billing_units: 1 } }; }
+      dispose () { disposed.push(this); }
+    }
+    const client = createSessionDecisionClient({ id: 'kev-0.8b' }, { DecisionSession })!;
+    await expect(client.decide({ questions: {} })).resolves.toMatchObject({ model: 'kev' });
+    expect(disposed).toHaveLength(1);
+  });
+
+  it('names the model in a request failure and still disposes the session', async () => {
+    const disposed: unknown[] = [];
+    class RankingSession {
+      async rank () { throw new Error('answers must be a non-empty array'); }
+      dispose () { disposed.push(this); }
+    }
+    const client = createSessionRankingClient({ id: 'clm' }, { RankingSession })!;
+    await expect(client.rank({ answers: [] }))
+      .rejects.toThrow("Ranking failed for model 'clm': answers must be a non-empty array");
+    expect(disposed).toHaveLength(1);
+  });
+
+  it('keeps the request error and still disposes when reading the native model id throws', async () => {
+    const disposed: unknown[] = [];
+    class RankingSession {
+      async rank () { throw new Error('native ranking failed'); }
+      dispose () { disposed.push(this); }
+    }
+    const model = { get id (): string { throw new Error('native metadata read failed'); } };
+    const client = createSessionRankingClient(model, { RankingSession })!;
+    await expect(client.rank({ answers: ['a'] }))
+      .rejects.toThrow("Ranking failed for model 'unknown': native ranking failed");
+    expect(disposed).toHaveLength(1);
+  });
+
+  it('reports a constructor failure (such as a legacy task name) without disposing a session that never existed', async () => {
+    class RankingSession {
+      constructor () { throw new TypeError("RankingSession requires a model with task 'ranking', but got 'text-ranking'."); }
+      dispose () { throw new Error('must not run'); }
+    }
+    const client = createSessionRankingClient({ id: 'old' }, { RankingSession })!;
+    await expect(client.rank({ answers: ['a'] })).rejects.toThrow("task 'ranking', but got 'text-ranking'");
+  });
+
+  it('keeps the request failure as the primary error when disposal also fails', async () => {
+    class DecisionSession {
+      async decide () { throw new Error('native decision failed'); }
+      dispose () { throw new Error('dispose failed'); }
+    }
+    const client = createSessionDecisionClient({ id: 'kev' }, { DecisionSession })!;
+    await expect(client.decide({ questions: {} })).rejects.toThrow('native decision failed');
   });
 });

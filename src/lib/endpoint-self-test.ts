@@ -233,6 +233,9 @@ export function endpointAliases(
   const add = (id: string, kind = endpointKind(id, requestedEmbed, null, classifyModel)) => {
     if (!id || seen.has(id)) return;
     seen.add(id);
+    // Ranking and decision models answer /v1/rank and /v1/systemone, not chat; probing them
+    // as chat would report a failure for a model that is working.
+    if (kind === 'rank' || kind === 'decision') return;
     if (kind === 'embed') embed.push(id);
     else if (kind === 'speech') speech.push(id);
     else chat.push(id);
@@ -843,6 +846,11 @@ export async function runEndpointSelfTest(options: {
   afterModelProbe?: (modelId: string) => Promise<void>;
   /** Prefer an already-resident chat alias for the terminal disconnect probe. */
   disconnectModelId?: string | null;
+  /**
+   * Skips a listed id the run should not probe, such as a catalog build that is not downloaded:
+   * the gateway would refuse to load it and the probe would report that as a failure.
+   */
+  skipModel?: (modelId: string) => boolean;
   requestTimeoutMs?: number;
   disconnectStartMs?: number;
   onProgress?: (event: { modelId: string; index: number; total: number }) => void;
@@ -910,7 +918,15 @@ export async function runEndpointSelfTest(options: {
 
   const modelsOk = checks.some((item) => item.id === 'models' && item.status === 'pass');
   const requestedEmbed = options.embeddingModelId?.trim() || null;
-  const listed = modelsOk ? listedModels(modelsBody) : [];
+  const everyListed = modelsOk ? listedModels(modelsBody) : [];
+  const listed = options.skipModel
+    ? everyListed.filter((row) => !options.skipModel!(row.id))
+    : everyListed;
+  const skipped = everyListed.length - listed.length;
+  if (skipped > 0) {
+    const modelsCheck = checks.find((item) => item.id === 'models');
+    if (modelsCheck) modelsCheck.detail = `${modelsCheck.detail} ${skipped} not downloaded, so not tested.`;
+  }
   const aliases = modelsOk
     ? endpointAliases(listed, requestedEmbed, options.classifyModel)
     : { chat: [], embed: [], speech: [] };

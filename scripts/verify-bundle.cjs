@@ -14,6 +14,7 @@ const {
   platformKeyForTriple,
   validateNativePayload,
 } = require('./foundry-native-payload.cjs');
+const { versionMetadataPath } = require('./node-bundle-metadata.cjs');
 
 const root = path.resolve(__dirname, '..');
 
@@ -129,12 +130,14 @@ function hostTripleForNode() {
 }
 
 console.log('Checking bundled Node runtime (externalBin)...');
-const triple = hostTripleForNode();
-const nodeExt = process.platform === 'win32' ? '.exe' : '';
+const triple = buildTarget || hostTripleForNode();
+const nodeExt = triple?.includes('windows') ? '.exe' : '';
 const nodeBin = triple
   ? path.join(root, 'src-tauri', 'binaries', `node-${triple}${nodeExt}`)
   : null;
-const nodeVerFile = path.join(root, 'src-tauri', 'binaries', 'node.VERSION');
+const nodeVerFile = triple
+  ? versionMetadataPath(path.join(root, 'src-tauri', 'binaries'), triple)
+  : null;
 if (!triple) {
   bad(`unsupported platform for bundled Node: ${process.platform}-${process.arch}`);
 } else if (!fs.existsSync(nodeBin)) {
@@ -150,9 +153,9 @@ if (!triple) {
     ok(`bundled Node: ${path.relative(root, nodeBin)} (${mb.toFixed(1)} MB)`);
   }
   if (fs.existsSync(nodeVerFile)) {
-    ok(`node.VERSION: ${fs.readFileSync(nodeVerFile, 'utf8').trim()}`);
+    ok(`${path.basename(nodeVerFile)}: ${fs.readFileSync(nodeVerFile, 'utf8').trim()}`);
   } else {
-    bad('missing src-tauri/binaries/node.VERSION');
+    bad(`missing ${path.relative(root, nodeVerFile)}`);
   }
 }
 

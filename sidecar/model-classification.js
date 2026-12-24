@@ -25,6 +25,44 @@ function looksLikeSpeech(name) {
   );
 }
 
+// SDK 2.5.0 renamed the one-shot session tasks: `text-ranking` is now `ranking` and
+// `typed-decision` is now `decision`. A catalog, a local registration, or a cached copy can
+// still carry the earlier spelling, so both are accepted.
+const RANKING_TASKS = new Set(['ranking', 'text-ranking', 'rerank', 'reranking']);
+const DECISION_TASKS = new Set(['decision', 'typed-decision']);
+
+/**
+ * The non-generative session kind a model's task or capability metadata declares, or null.
+ *
+ * Matching is by whole token so an unrelated task such as `encoding` or `decision-support-chat`
+ * never counts. Task metadata is authoritative; names are not consulted here.
+ *
+ * @param {unknown} task
+ * @param {unknown} [capabilities]
+ * @returns {'rank'|'decision'|null}
+ */
+function modelTaskKind(task, capabilities = '') {
+  const tokens = [task, capabilities]
+    .flatMap((value) => (Array.isArray(value) ? value : [value]))
+    .filter((value) => typeof value === 'string')
+    .flatMap((value) => value.toLowerCase().split(/[^a-z0-9-]+/))
+    .filter(Boolean);
+  if (tokens.some((token) => DECISION_TASKS.has(token))) return 'decision';
+  if (tokens.some((token) => RANKING_TASKS.has(token))) return 'rank';
+  return null;
+}
+
+/**
+ * Whether a name carries an explicit reranker marker (`qwen3-reranker-0.6b`), for catalogs
+ * that publish no task metadata for it.
+ *
+ * @param {string} name
+ * @returns {boolean}
+ */
+function looksLikeReranker(name) {
+  return /(?:^|[-_.])rerank(?:er|ing)?(?:[-_.:\d]|$)/.test((name || '').toLowerCase());
+}
+
 /**
  * Classify whether the currently proven AudioSession URI request shape should
  * be attempted for a speech model.
@@ -59,4 +97,4 @@ function audioSessionUriSupport(model) {
   return 'unknown';
 }
 
-export { looksLikeSpeech, audioSessionUriSupport };
+export { looksLikeSpeech, looksLikeReranker, modelTaskKind, audioSessionUriSupport };

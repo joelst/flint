@@ -5,9 +5,11 @@
 // IDE plugin, a curl one-liner — reads `GET /v1/models`, posts to a name it found there, and
 // gets back `400 Model 'X' must be loaded before inference` for a known variant that is not
 // resident, or `404 Model not found: No model matching 'X'` for an alias or a versionless id
-// (SDK 1.x said `400 Model 'X' is not loaded` for both). There is no HTTP route to load a
-// model (probed: every plausible load path 404s), so a client has no way to recover on its
-// own. Loading is only reachable through the SDK, in this process.
+// (SDK 1.x said `400 Model 'X' is not loaded` for both). A client has no supported way to
+// recover on its own: SDK 2.0.1 had no HTTP load route, and the 2.5.0 service has
+// `GET /models/load/{name}`, `GET /models/loaded` and `POST /shutdown`, which this proxy
+// deliberately does not forward (see `gatewayPathRefusal`). Loading stays under Flint's
+// control, in this process, through the SDK.
 //
 // So Flint listens on the port the user configured, forwards everything to Foundry on an
 // internal loopback port, and when — and only when — one of those two rejections comes back
@@ -26,10 +28,12 @@
 import http from 'node:http';
 import { Transform, pipeline } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { normalizeChatResponse } from './chat-response.js';
 import { encodeEmbeddingResponse } from './embedding-encoding.js';
 import { unsupportedFrequencyPenaltyMessage } from './chat-parameter-policy.js';
 import { buildInferenceMetrics } from './inference-metrics.js';
+import { decisionPayloadError, rankingPayloadError, STRUCTURED_MAX_JSON_CHARS } from './non-generative-requests.js';
 import {
   stripHopByHopHeaders,
   modelRejection,
@@ -50,6 +54,8 @@ import {
 
 /** Upstream is on loopback, so a long timeout only ever means the model is thinking. */
 const UPSTREAM_TIMEOUT_MS = 0; // no timeout: generation can legitimately run for minutes
+const DEFAULT_NON_GENERATIVE_BODY_TIMEOUT_MS = 30_000; // body intake only; inference remains unbounded
+const MAX_NON_GENERATIVE_IN_FLIGHT = 8; // includes requests waiting on model loads and inference
 const MULTIPART_MODEL_PEEK_BYTES = 16 * 1024;
 const MULTIPART_MODEL_MAX_CHARS = 256;
 // Usage is a small top-level object in OpenAI chat responses. Keep its independent
@@ -59,9 +65,40 @@ const MAX_EMBEDDING_RESPONSE_BYTES = 32 * 1024 * 1024;
 const multipartModel = Symbol('multipartModel');
 const multipartPrefix = Symbol('multipartPrefix');
 const multipartEnded = Symbol('multipartEnded');
+const nonGenerativePayload = Symbol('nonGenerativePayload');
 const NOT_MULTIPART = Symbol('notMultipart');
 const TRANSCRIPTION_REQUIRES_MULTIPART =
   'Audio transcription requires a multipart/form-data body beginning with its declared boundary.';
+
+/**
+ * Validate and serialize in the same context that parsed the body. Only strings cross the
+ * worker boundary: cloning a many-property parsed object would block the receiving thread.
+ * @param {string} body
+ * @param {boolean} rank
+ * @returns {{ model: string|null, error: string|null, fields: string|null }}
+ */
+function prepareNonGenerativeBody (body, rank) {
+  let payload;
+  try { payload = JSON.parse(body); } catch { payload = null; }
+  const name = payload?.model;
+  const model = typeof name === 'string' && name.trim() ? name.trim() : null;
+  if (!model) return { model: null, error: null, fields: null };
+  const error = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? (rank ? rankingPayloadError(payload) : decisionPayloadError(payload))
+    : 'the request body must be a JSON object';
+  if (error) return { model, error, fields: null };
+  try {
+    // Omit the client's model once. The loaded id can then be prepended without parsing or
+    // serializing a potentially large set of otherwise valid, unrecognized fields again.
+    return { model, error: null, fields: JSON.stringify({ ...payload, model: undefined }) };
+  } catch {
+    return { model, error: 'the request body is nested too deeply', fields: null };
+  }
+}
+
+if (!isMainThread && workerData?.flintGatewayValidation === true) {
+  parentPort.postMessage(prepareNonGenerativeBody(workerData.body, workerData.rank));
+}
 
 function canonicalGatewayPath (urlPath) {
   return String(urlPath || '')
@@ -69,6 +106,32 @@ function canonicalGatewayPath (urlPath) {
     .replace(/\/{2,}/g, '/')
     .replace(/\/+$/, '')
     .toLowerCase();
+}
+
+const ENCODED_PATH_SEPARATOR = /%(?:2e|2f|5c)|\\/i;
+
+/**
+ * Which request paths this proxy forwards. Foundry's own listener also serves management
+ * routes (SDK 2.5.0 answers `POST /shutdown` and `GET /models/load/{name}`, probed live), and
+ * anything that can reach the bind address would otherwise reach them: stop the service, or
+ * load a model past `loopbackOnlyAutoload`. Only OpenAI-compatible `/v1/**` routes and the
+ * rewritten `/status` are forwarded. Encoded separators and dot segments are refused outright
+ * so a path cannot be spelled to classify as one thing here and route as another upstream.
+ *
+ * @param {string} urlPath request target as received
+ * @returns {{ status: number, message: string } | null} null when the path may be forwarded
+ */
+export function gatewayPathRefusal (urlPath) {
+  const raw = String(urlPath || '').split(/[?#]/)[0];
+  if (ENCODED_PATH_SEPARATOR.test(raw)) {
+    return { status: 400, message: 'The request path contains an encoded or backslash separator.' };
+  }
+  const path = canonicalGatewayPath(urlPath);
+  if (path.split('/').some(segment => segment === '.' || segment === '..')) {
+    return { status: 400, message: 'The request path contains a dot segment.' };
+  }
+  if (path === '/status' || path.startsWith('/v1/')) return null;
+  return { status: 404, message: 'This route is not served by Flint\'s local endpoint. Use the OpenAI-compatible /v1 routes.' };
 }
 
 /**
@@ -81,9 +144,12 @@ export function classifyGatewayRoute (urlPath) {
   // Foundry's router collapses empty segments (`/v1/audio//transcriptions` routes), so the
   // classification must too, and it matches paths case-insensitively.
   const path = canonicalGatewayPath(urlPath);
+  // Speech first: its multipart-only admission must apply to any path that mentions it.
+  if (/(^|\/)audio\/transcriptions(\/|$)/.test(path)) return 'speech';
+  if (path === '/v1/rank') return 'rank';
+  if (path === '/v1/systemone') return 'decision';
   if (/(^|\/)chat\/completions(\/|$)/.test(path)) return 'chat';
   if (/(^|\/)embeddings(\/|$)/.test(path)) return 'embeddings';
-  if (/(^|\/)audio\/transcriptions(\/|$)/.test(path)) return 'speech';
   if (/(^|\/)models(\/|$)/.test(path)) return 'models';
   return 'other';
 }
@@ -124,8 +190,11 @@ function extractLeadingMultipartModel (body, boundary, ended = false) {
  * @param {string} options.bindAddress       interface to listen on
  * @param {number} options.upstreamPort      loopback port Foundry was started on
  * @param {(id: string) => Promise<{alias: string, variantId: string|null}|null>} options.resolve
- * @param {(alias: string, variantId: string|null) => Promise<string|null|void>} options.load
- *        resolves to the variant id actually loaded, which the replay needs to name
+ * @param {(alias: string, variantId: string|null, options?: { requireTask?: string, isWanted?: () => boolean }) => Promise<string|null|void>} options.load
+ *        resolves to the variant id actually loaded, which the replay needs to name.
+ *        `requireTask` and `isWanted` are passed only for routes whose native handler would
+ *        load a model itself (rank, decision); `isWanted()` turns false once every client
+ *        waiting on this load has gone.
  * @param {(req: object, res: object, body: string, model: object) => Promise<void>} [options.serveLocal]
  *        serves a local registration through the in-process SDK when Foundry's HTTP router
  *        cannot expose that registration
@@ -152,6 +221,7 @@ function extractLeadingMultipartModel (body, boundary, ended = false) {
  * @param {number} [options.maxBufferedBody]
  * @param {number} [options.maxBufferedResponse]
  * @param {number} [options.bufferedResponseTimeoutMs]
+ * @param {number} [options.nonGenerativeBodyTimeoutMs]
  */
 export function createGateway (options) {
   const {
@@ -174,6 +244,7 @@ export function createGateway (options) {
     maxBufferedBody = DEFAULT_MAX_BUFFERED_BODY,
     maxBufferedResponse = DEFAULT_MAX_BUFFERED_RESPONSE,
     bufferedResponseTimeoutMs = DEFAULT_BUFFERED_RESPONSE_TIMEOUT_MS,
+    nonGenerativeBodyTimeoutMs = DEFAULT_NON_GENERATIVE_BODY_TIMEOUT_MS,
   } = options;
   if (typeof maxBufferedResponse !== 'number'
       || !Number.isFinite(maxBufferedResponse)
@@ -190,9 +261,15 @@ export function createGateway (options) {
       || bufferedResponseTimeoutMs < 0) {
     throw new RangeError('bufferedResponseTimeoutMs must be a finite non-negative number.');
   }
+  if (typeof nonGenerativeBodyTimeoutMs !== 'number'
+      || !Number.isFinite(nonGenerativeBodyTimeoutMs)
+      || nonGenerativeBodyTimeoutMs <= 0) {
+    throw new RangeError('nonGenerativeBodyTimeoutMs must be a finite positive number.');
+  }
   const bufferedBodyLimit = Math.floor(maxBufferedBody);
   const bufferedResponseLimit = Math.floor(maxBufferedResponse);
   const bufferedResponseTimeout = Math.floor(bufferedResponseTimeoutMs);
+  const nonGenerativeBodyTimeout = Math.max(1, Math.floor(nonGenerativeBodyTimeoutMs));
 
   // Keep-alive to upstream: without it every request pays a fresh TCP handshake, and a
   // busy client can exhaust ephemeral ports with sockets stuck in TIME_WAIT.
@@ -203,6 +280,13 @@ export function createGateway (options) {
   // A cold load is memory-bound, not CPU-bound: two at once can exhaust VRAM and fail both.
   // One at a time, queued.
   let loadChain = Promise.resolve();
+  // One slow upload uses only one of eight request slots; worker validation and retained bodies
+  // have separate bounds so requests waiting on inference cannot accumulate unbounded copies.
+  let validationChain = Promise.resolve();
+  let validationWorker = null;
+  let nonGenerativeInFlight = 0;
+  let nonGenerativeBufferedBytes = 0;
+  const nonGenerativeReservationReleases = new WeakMap();
 
   let generation = 0; // bumped on stop, so a load resolving late cannot trigger a replay
   let boundPort = null; // actual port, which differs from publicPort when 0 was requested
@@ -214,21 +298,50 @@ export function createGateway (options) {
   const rewrites = new Map();
   const rewriteKey = (name) => String(name).trim().toLowerCase();
 
-  function loadOnce (alias, variantId) {
-    const key = `${alias}::${variantId ?? ''}`;
+  /**
+   * Coalesce loads of one build and run them one at a time.
+   *
+   * `wanted` says whether this caller still needs the result. A load that waited in the queue
+   * is skipped when no caller that joined it wants it any more, so a client that disconnected
+   * while another model was loading does not cost a load of its own. `requireTask` is passed
+   * to the owner's load hook for routes that only a model of one task can serve.
+   *
+   * @param {string} alias
+   * @param {string|null|undefined} variantId
+   * @param {{ requireTask?: string|null, wanted?: () => boolean }} [options]
+   */
+  function loadOnce (alias, variantId, { requireTask = null, wanted = () => true } = {}) {
+    const key = `${alias}::${variantId ?? ''}::${requireTask ?? ''}`;
     const existing = inflight.get(key);
-    if (existing) return existing;
+    if (existing) {
+      existing.waiters.add(wanted);
+      log('debug', `Gateway autoload joined: ${alias}`);
+      return existing.promise;
+    }
 
+    const waiters = new Set([wanted]);
+    const stillWanted = () => [...waiters].some((waiter) => {
+      try {
+        return waiter();
+      } catch {
+        return true;
+      }
+    });
     const run = loadChain.then(async () => {
+      if (!stillWanted()) throw new Error('No client is waiting for this model any more.');
       log('info', `Gateway autoload: ${alias}${variantId ? ` (${variantId})` : ''}`);
-      return await load(alias, variantId);
+      // `isWanted` lets the owner stop waiting on its own locks once every client is gone.
+      return requireTask
+        ? await load(alias, variantId, { requireTask, isWanted: stillWanted })
+        : await load(alias, variantId);
     });
     // The chain must not break on failure, or every later load would reject immediately.
     loadChain = run.catch(() => {});
     const tracked = run.finally(() => {
-      if (inflight.get(key) === tracked) inflight.delete(key);
+      if (inflight.get(key)?.promise === tracked) inflight.delete(key);
     });
-    inflight.set(key, tracked);
+    inflight.set(key, { promise: tracked, waiters });
+    log('debug', `Gateway autoload queued: ${alias}`);
     return tracked;
   }
 
@@ -238,6 +351,7 @@ export function createGateway (options) {
       if (closePromise) setImmediate(() => server.closeIdleConnections?.());
     });
     handleRequest(req, res).catch(err => {
+      if (res.destroyed || res.writableEnded) return;
       log('warn', `Gateway request error: ${err?.message ?? err}`);
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json' });
@@ -271,6 +385,89 @@ export function createGateway (options) {
     }
   }
 
+  async function readNonGenerative (req, res, mayAutoload) {
+    const gen = generation;
+    if (nonGenerativeInFlight >= MAX_NON_GENERATIVE_IN_FLIGHT) {
+      res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError('Too many ranking and decision requests are in flight. Try again shortly.', 'server_error'));
+      req.resume();
+      return ABORTED;
+    }
+
+    nonGenerativeInFlight += 1;
+    let reservedBytes = 0;
+    let transferred = false;
+    let released = false;
+    const releaseReservation = () => {
+      if (released) return;
+      released = true;
+      nonGenerativeInFlight -= 1;
+      nonGenerativeBufferedBytes -= reservedBytes;
+    };
+
+    try {
+      if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
+      const body = await maybeBufferBody(
+        req,
+        res,
+        mayAutoload,
+        nonGenerativeBodyTimeout,
+        (bytes) => {
+          if (nonGenerativeBufferedBytes + bytes > bufferedBodyLimit) return false;
+          nonGenerativeBufferedBytes += bytes;
+          reservedBytes += bytes;
+          return true;
+        },
+      );
+      if (body === ABORTED) return ABORTED;
+
+      const previous = validationChain;
+      let releaseValidation;
+      validationChain = new Promise(resolve2 => { releaseValidation = resolve2; });
+      try {
+        try { log('debug', `Gateway validation queued: ${req.url}`); } catch { /* diagnostic only */ }
+        await previous;
+        if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
+        const prepared = body === null ? null : await prepareNonGenerative(req, res, body);
+        if (prepared === ABORTED) return ABORTED;
+        nonGenerativeReservationReleases.set(req, releaseReservation);
+        transferred = true;
+        return { body: body === null ? null : prepared?.fields ?? '', prepared };
+      } finally {
+        releaseValidation();
+      }
+    } finally {
+      if (!transferred) releaseReservation();
+    }
+  }
+
+  async function prepareNonGenerative (req, res, body) {
+    const rank = classifyGatewayRoute(req.url) === 'rank';
+    if (body.length <= STRUCTURED_MAX_JSON_CHARS) return prepareNonGenerativeBody(body, rank);
+    const gen = generation;
+    const abandoned = () => gen !== generation || res.destroyed || res.writableEnded;
+    // No smaller route-specific body cap: large answer sets, whitespace, duplicate keys and
+    // unknown fields may be valid. The validation chain bounds this to one worker per gateway.
+    if (abandoned()) return ABORTED;
+    const prepared = await new Promise((resolve2, reject) => {
+      const worker = new Worker(new URL(import.meta.url), {
+        workerData: { flintGatewayValidation: true, body, rank },
+      });
+      validationWorker = worker;
+      let result;
+      let failure;
+      worker.once('message', value => { result = value; });
+      worker.once('error', error => { failure = error; });
+      worker.once('exit', () => {
+        if (validationWorker === worker) validationWorker = null;
+        if (failure) reject(failure);
+        else if (result) resolve2(result);
+        else reject(new Error('Gateway request validation did not complete.'));
+      });
+    });
+    return abandoned() ? ABORTED : prepared;
+  }
+
   async function handleRequest (req, res) {
     const completeAdmission = admitRequest?.();
     if (admitRequest && !completeAdmission) {
@@ -284,14 +481,48 @@ export function createGateway (options) {
     try {
       return await handleAdmittedRequest(req, res);
     } finally {
+      const releaseReservation = nonGenerativeReservationReleases.get(req);
+      if (releaseReservation) {
+        nonGenerativeReservationReleases.delete(req);
+        releaseReservation();
+      }
       completeAdmission?.();
     }
   }
 
   async function handleAdmittedRequest (req, res) {
     const startedAt = Date.now();
+    const refusal = gatewayPathRefusal(req.url);
+    if (refusal) {
+      res.writeHead(refusal.status, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError(refusal.message, 'invalid_request_error'));
+      req.resume();
+      return;
+    }
+    if (isNonGenerativePath(req.url)) {
+      if (req.method !== 'POST') {
+        // Another method would still be buffered and could admit a model load before Foundry
+        // refused it.
+        res.writeHead(405, { 'content-type': 'application/json', allow: 'POST', connection: 'close' });
+        res.end(openAiError('Ranking and decision requests use POST.', 'invalid_request_error'));
+        req.resume();
+        return;
+      }
+      // Foundry routes these two paths case-sensitively (SDK 2.5.0 answers 404 to
+      // /v1/SystemOne), so a spelling it would reject must not cost a model load first.
+      const spelled = String(req.url).split(/[?#]/)[0].replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+      if (spelled !== '/v1/rank' && spelled !== '/v1/systemone') {
+        res.writeHead(404, { 'content-type': 'application/json', connection: 'close' });
+        res.end(openAiError('This route is not served by Flint\'s local endpoint. Use /v1/rank or /v1/systemone exactly.', 'invalid_request_error'));
+        req.resume();
+        return;
+      }
+    }
     const mayAutoload = autoload && autoloadAllowedFor(req);
-    let buffered = await maybeBufferBody(req, res, mayAutoload);
+    const nonGenerative = isNonGenerativePath(req.url);
+    const preparation = nonGenerative ? await readNonGenerative(req, res, mayAutoload) : null;
+    if (preparation === ABORTED) return;
+    let buffered = nonGenerative ? preparation.body : await maybeBufferBody(req, res, mayAutoload);
     if (buffered === ABORTED) return;
     if (buffered !== null) {
       const normalized = normalizeChatRequestPenalties(req.url, buffered);
@@ -304,10 +535,36 @@ export function createGateway (options) {
       buffered = normalized.body;
     }
 
+    let requested;
+    if (nonGenerative) {
+      const prepared = preparation.prepared;
+      if (prepared === ABORTED || res.destroyed || res.writableEnded) return;
+      req[nonGenerativePayload] = prepared;
+      requested = prepared?.model ?? null;
+      if (prepared?.error) {
+        res.writeHead(400, { 'content-type': 'application/json', connection: 'close' });
+        res.end(openAiError(`Invalid request: ${prepared.error}.`, 'invalid_request_error'));
+        req.resume();
+        return;
+      }
+    } else {
+      requested = buffered === null ? req[multipartModel] ?? null : extractModelName(buffered);
+    }
+    if (nonGenerative && !requested) {
+      // Ranking and typed decisions run for as long as the model needs, so the request must
+      // name its model for the activity lease that keeps the pool from evicting it mid-run.
+      res.writeHead(400, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError(
+        'Ranking and decision requests require a JSON body with a "model" field.',
+        'invalid_request_error',
+      ));
+      req.resume();
+      return;
+    }
+
     // Populated only for chat completions, streamed or not, by parsing the response the
     // proxy is already decoding for SSE/JSON normalization — never a separate buffering pass.
     const metrics = { firstTokenAt: null, tokensIn: null, tokensOut: null };
-    const requested = buffered === null ? req[multipartModel] ?? null : extractModelName(buffered);
     let activeModel = requested;
     let activeBooking;
     let booked = false;
@@ -389,6 +646,119 @@ export function createGateway (options) {
   }
 
   /**
+   * Foundry 2.5.0's ranking and decision routes load a cached model by name themselves
+   * (probed live: an alias that was not resident answered 200 after a 2.9 s load). That load
+   * happens outside Flint's pool, so the max-resident cap, idle eviction, the Monitor and
+   * `loopbackOnlyAutoload` would all be bypassed. These are slow one-shot calls rather than a
+   * hot path, so Flint settles everything first and forwards only when it is certain:
+   *
+   * - a payload the route's validator rejects never costs a model load (400);
+   * - a name the cached-model registry does not know, or cannot look up, is answered here
+   *   (404 or 503) and never forwarded, so Foundry cannot load it on its own;
+   * - a local registration is answered 501, because no ranking or decision task is registrable;
+   * - a resident model is forwarded under its exact variant id; a cached one is loaded through
+   *   the owner's load hook only when this client may autoload (400 otherwise), the hook is
+   *   told the task the route needs so a model of another task is refused before it can evict
+   *   anything, and the owner must confirm the loaded variant id before anything is forwarded;
+   * - the forwarded body is the validated parse re-serialised with the variant id, so a body
+   *   that repeats a key cannot be read differently by Flint and by Foundry;
+   * - a client that disconnected, or a gateway that stopped, while waiting starts no load and
+   *   forwards nothing.
+   *
+   * @param {any} req
+   * @param {any} res
+   * @param {string} requested the model name the client sent
+   * @param {(model: string) => boolean} setActivityModel
+   * @param {boolean} mayAutoload
+   * @returns {Promise<{ body: any, model: string } | typeof SENT>} what to forward, or SENT when answered
+   */
+  async function settleNonGenerativeResidency (req, res, requested, setActivityModel, mayAutoload) {
+    const gen = generation;
+    const abandoned = () => gen !== generation || res.writableEnded || res.destroyed;
+    const refuse = (status, message, type) => {
+      res.writeHead(status, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError(message, type));
+      req.resume();
+      return SENT;
+    };
+
+    if (abandoned()) return SENT;
+    let lookupFailed = false;
+    let target = null;
+    try {
+      target = await resolve(requested, () => { lookupFailed = true; });
+    } catch (err) {
+      lookupFailed = true;
+      log('warn', `Gateway could not look up ${requested}: ${err?.message ?? err}`);
+    }
+    if (abandoned()) return SENT;
+    if (lookupFailed) return refuse(503, `Model '${requested}' could not be looked up. Try again shortly.`, 'server_error');
+    if (!target) {
+      return refuse(
+        404,
+        `Model '${requested}' is not downloaded. Download it in Flint first; a request never starts a download.`,
+        'invalid_request_error',
+      );
+    }
+    if (target.local === true) {
+      return refuse(501, 'Ranking and decision requests are not supported for locally registered models.', 'server_error');
+    }
+
+    let loadedId = null;
+    if (typeof getLoadedModel === 'function') {
+      try {
+        loadedId = await getLoadedModel(target.alias, target.variantId) ?? null;
+      } catch (err) {
+        log('warn', `Gateway could not verify residency of ${target.alias}: ${err?.message ?? err}`);
+      }
+    }
+    if (abandoned()) return SENT;
+    if (!loadedId) {
+      if (!mayAutoload) {
+        return refuse(
+          400,
+          `Model '${requested}' must be loaded before inference. Automatic loading is not available for this request.`,
+          'invalid_request_error',
+        );
+      }
+      if (target.variantId && !setActivityModel(target.variantId)) {
+        respondUnloading(req, res, target.variantId);
+        return SENT;
+      }
+      try {
+        loadedId = await loadOnce(target.alias, target.variantId, {
+          requireTask: nonGenerativeTask(req.url),
+          wanted: () => !abandoned(),
+        });
+      } catch (err) {
+        if (abandoned()) return SENT;
+        // The owner refused the build before loading it: this route cannot be served by a
+        // model of another task, which is the caller's mistake, not an outage.
+        if (err?.code === 'MODEL_TASK_MISMATCH') {
+          return refuse(400, `Model '${requested}' cannot serve this request: ${err.message}`, 'invalid_request_error');
+        }
+        log('warn', `Gateway could not load ${target.alias} for ${classifyGatewayRoute(req.url)}: ${err?.message ?? err}`);
+        return refuse(503, `Model '${requested}' could not be loaded.`, 'server_error');
+      }
+      if (abandoned()) return SENT;
+    }
+    if (typeof loadedId !== 'string' || !loadedId) {
+      return refuse(503, `Model '${requested}' could not be confirmed as loaded.`, 'server_error');
+    }
+    if (!setActivityModel(loadedId)) {
+      respondUnloading(req, res, loadedId);
+      return SENT;
+    }
+    const forwardBody = serializeNonGenerative(req[nonGenerativePayload].fields, loadedId);
+    return { body: forwardBody, model: loadedId };
+  }
+
+  /** The validated canonical fields with exactly one model key, without another parse. */
+  function serializeNonGenerative (fields, model) {
+    return `{"model":${JSON.stringify(model)},${fields.slice(1)}`;
+  }
+
+  /**
    * @param {(model: string) => boolean} [setActivityModel] moves the request's lease to
    *        `model`; false means the owner refused it, and the request must not load or replay.
    * @param {{firstTokenAt: number|null, tokensIn: number|null, tokensOut: number|null}} [metrics]
@@ -409,14 +779,22 @@ export function createGateway (options) {
     // the not-loaded path below correct the entry if it has gone stale.
     let outgoing = buffered;
     const known = requested ? rewrites.get(rewriteKey(requested)) : null;
-    if (known) {
+    if (known && !isNonGenerativePath(req.url)) {
       outgoing = rewriteModelName(buffered, known) ?? buffered;
       if (!setActivityModel(known)) return respondUnloading(req, res, known);
     }
 
     // Upstream's rejection must name the model we sent, which is the rewritten id when a
     // rewrite was applied, not the client's own wording.
-    const sentModel = known ?? requested;
+    let sentModel = known ?? requested;
+    if (requested && buffered !== null && isNonGenerativePath(req.url)) {
+      const settled = await settleNonGenerativeResidency(
+        req, res, requested, setActivityModel, mayAutoload,
+      );
+      if (settled === SENT) return;
+      outgoing = settled.body;
+      sentModel = settled.model;
+    }
     const localFallbackMayBeNeeded = isChatCompletionPath(req.url) || isEmbeddingsPath(req.url);
     let encodeEmbeddings = false;
     if (isEmbeddingsPath(req.url) && buffered !== null) {
@@ -446,6 +824,11 @@ export function createGateway (options) {
     if (!mayAutoload && target.local !== true) {
       return respondBuffered(res, attempt.status, attempt.headers, attempt.body);
     }
+    // Only chat and embeddings have a local-registration handler. Any other route (for
+    // example /v1/responses, whose body has no `messages`) gets the native answer.
+    if (target.local === true && !localFallbackMayBeNeeded) {
+      return respondBuffered(res, attempt.status, attempt.headers, attempt.body);
+    }
     // `requested` can be a versionless variant id that aliases a resident model even when
     // the catalog resolves it to a different version. Move the activity lease to the exact
     // resolved id before loading so the switch does not mistake this request for work against
@@ -455,6 +838,10 @@ export function createGateway (options) {
     }
 
     const gen = generation;
+    const clientWaiting = () => gen === generation && !res.writableEnded && !res.destroyed;
+    // A ranking or decision replay repeats every guard of the first forward: the task the
+    // route needs, a residency confirmation from the owner, and the re-serialised body.
+    const nonGenerativeTaskName = isNonGenerativePath(req.url) ? nonGenerativeTask(req.url) : null;
     let loadedId = null;
     if (target.local === true && !mayAutoload) {
       loadedId = await getLoadedModel?.(target.alias, target.variantId) ?? null;
@@ -463,13 +850,22 @@ export function createGateway (options) {
       }
     } else {
       try {
-        loadedId = await loadOnce(target.alias, target.variantId);
+        loadedId = await loadOnce(
+          target.alias,
+          target.variantId,
+          nonGenerativeTaskName
+            ? { requireTask: nonGenerativeTaskName, wanted: clientWaiting }
+            : { wanted: clientWaiting },
+        );
       } catch (err) {
         log('warn', `Gateway autoload failed for ${target.alias}: ${err?.message ?? err}`);
         return respondBuffered(res, attempt.status, attempt.headers, attempt.body);
       }
     }
     if (gen !== generation || res.writableEnded || res.destroyed) return;
+    if (nonGenerativeTaskName && (typeof loadedId !== 'string' || !loadedId)) {
+      return respondBuffered(res, attempt.status, attempt.headers, attempt.body);
+    }
 
     if (target.local === true) {
       const canonical = typeof loadedId === 'string' && loadedId ? loadedId : target.variantId;
@@ -497,13 +893,15 @@ export function createGateway (options) {
     // Name the variant that was actually loaded. Foundry routes only that exact id and
     // answers 404 to the alias even when the model is resident, so replaying the client's
     // own wording would reproduce the very error the load was meant to resolve.
-    let replayBody = buffered;
+    let replayBody = nonGenerativeTaskName ? outgoing : buffered;
     const canonical = typeof loadedId === 'string' && loadedId ? loadedId : target.variantId;
     if (canonical && canonical !== target.variantId && !setActivityModel(canonical)) {
       return respondUnloading(req, res, canonical);
     }
     if (canonical) {
-      const rewritten = rewriteModelName(buffered, canonical);
+      const rewritten = nonGenerativeTaskName
+        ? serializeNonGenerative(req[nonGenerativePayload].fields, canonical)
+        : rewriteModelName(replayBody, canonical);
       if (rewritten !== null) {
         replayBody = rewritten;
         rewrites.set(rewriteKey(requested), canonical);
@@ -522,11 +920,13 @@ export function createGateway (options) {
   }
 
   /**
-   * Read bounded JSON chat and embeddings bodies for local SDK fallback. Other JSON requests
-   * are buffered only when this caller may autoload and replay them.
+   * Read bounded JSON chat, embeddings, ranking and decision bodies. The first two feed the
+   * local SDK fallback; the last two must name their model so the request can hold an activity
+   * lease. Other JSON requests are buffered only when this caller may autoload and replay them.
+   * @param {(bytes: number) => boolean} [reserveChunk]
    * @returns {Promise<string|null|typeof ABORTED>}
    */
-  function maybeBufferBody (req, res, mayAutoload) {
+  function maybeBufferBody (req, res, mayAutoload, bodyTimeoutMs = 0, reserveChunk) {
     const contentType = Array.isArray(req.headers['content-type'])
       ? req.headers['content-type'][0]
       : req.headers['content-type'];
@@ -564,22 +964,47 @@ export function createGateway (options) {
       contentLength: null,
       maxBytes: bufferedBodyLimit,
     });
-    if ((isChatJson || isEmbeddingsJson) && Number.isFinite(declared) && declared > bufferedBodyLimit) {
+    const isNonGenerativeJson = isNonGenerativePath(req.url) && shouldBufferBody({
+      method: req.method,
+      contentType: req.headers['content-type'],
+      contentLength: null,
+      maxBytes: bufferedBodyLimit,
+    });
+    const isResponsesJson = isResponsesPath(req.url) && shouldBufferBody({
+      method: req.method,
+      contentType: req.headers['content-type'],
+      contentLength: null,
+      maxBytes: bufferedBodyLimit,
+    });
+    // A body that is not buffered cannot name its model, so it would reach Foundry without an
+    // activity lease and idle eviction could unload the model underneath it.
+    if (
+      (isChatJson || isEmbeddingsJson || isNonGenerativeJson || isResponsesJson)
+      && Number.isFinite(declared) && declared > bufferedBodyLimit
+    ) {
       res.writeHead(413, { 'content-type': 'application/json', connection: 'close' });
       res.end(openAiError('Request body too large.', 'invalid_request_error'));
       req.resume();
       return Promise.resolve(ABORTED);
     }
-    const wanted = bufferableJson && (isChatJson || isEmbeddingsJson || mayAutoload);
+    const wanted = bufferableJson
+      && (isChatJson || isEmbeddingsJson || isNonGenerativeJson || isResponsesPath(req.url) || mayAutoload);
     if (!wanted) return Promise.resolve(null);
 
     return new Promise(resolve2 => {
       const chunks = [];
       let size = 0;
       let done = false;
-      const finish = value => { if (!done) { done = true; resolve2(value); } };
+      let timer = null;
+      const finish = value => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        resolve2(value);
+      };
 
       req.on('data', chunk => {
+        if (done) return;
         size += chunk.length;
         if (size > bufferedBodyLimit) {
           // Undeclared oversize. The stream is already partly consumed, so it can no
@@ -597,12 +1022,38 @@ export function createGateway (options) {
           finish(ABORTED);
           return;
         }
+        if (reserveChunk && !reserveChunk(chunk.length)) {
+          if (!res.headersSent) {
+            res.writeHead(503, { 'content-type': 'application/json', connection: 'close' });
+            res.end(openAiError(
+              'Too much ranking and decision request data is already in flight. Try again shortly.',
+              'server_error',
+            ));
+          }
+          req.resume();
+          finish(ABORTED);
+          return;
+        }
         chunks.push(chunk);
       });
       req.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
       req.on('error', () => finish(ABORTED));
       req.on('aborted', () => finish(ABORTED));
+      if (bodyTimeoutMs > 0) {
+        timer = setTimeout(() => {
+          finish(timeoutBodyReception(req, res));
+        }, bodyTimeoutMs);
+      }
     });
+  }
+
+  function timeoutBodyReception (req, res) {
+    if (!res.destroyed && !res.writableEnded && !res.headersSent) {
+      res.writeHead(408, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError('Request body timed out.', 'invalid_request_error'));
+    }
+    req.pause();
+    return ABORTED;
   }
 
   function normalizeChatRequestPenalties (url, body) {
@@ -707,6 +1158,12 @@ export function createGateway (options) {
     captureNotLoaded, sentModel = null, metrics = null, encodeEmbeddings = false,
   }) {
     return new Promise(resolve2 => {
+      // A client that is already gone gets no upstream request: `close` fired before the
+      // listener below exists, so nothing else would ever cancel it.
+      if (res.destroyed || res.writableEnded) {
+        resolve2(SENT);
+        return;
+      }
       const headers = stripHopByHopHeaders(req.headers);
       // Upstream is addressed by us, never derived from the client's Host header — that
       // would let a request choose its own destination.
@@ -724,7 +1181,19 @@ export function createGateway (options) {
         timeout: UPSTREAM_TIMEOUT_MS || undefined,
       });
 
+      const keepNonGenerativeWork = isNonGenerativePath(req.url);
+      let clientGone = false;
+      let responseStream = null;
       const onClientClose = () => {
+        if (res.writableEnded) return;
+        if (keepNonGenerativeWork) {
+          // A disconnected client cannot cancel native one-shot inference. Keep draining
+          // its response so the activity lease remains held until the exchange settles.
+          clientGone = true;
+          responseStream?.unpipe(res);
+          responseStream?.resume();
+          return;
+        }
         // The client gave up; generation upstream would otherwise keep burning compute.
         if (!upstream.destroyed) upstream.destroy();
       };
@@ -744,6 +1213,7 @@ export function createGateway (options) {
       });
 
       upstream.on('response', upRes => {
+        responseStream = upRes;
         const status = upRes.statusCode ?? 502;
         const outHeaders = stripHopByHopHeaders(upRes.headers);
 
@@ -783,6 +1253,24 @@ export function createGateway (options) {
             delete outHeaders['Content-Length'];
           }
           res.writeHead(status, outHeaders);
+          if (keepNonGenerativeWork) {
+            let completed = false;
+            const done = () => {
+              if (completed) return;
+              completed = true;
+              res.off('close', onClientClose);
+              resolve2(SENT);
+            };
+            upRes.once('end', done);
+            upRes.once('close', done);
+            upRes.once('error', () => {
+              if (!clientGone && !res.destroyed) res.destroy();
+              done();
+            });
+            if (clientGone) upRes.resume();
+            else upRes.pipe(res);
+            return;
+          }
           // Resolve only when the pipeline finishes, not when it is registered. The caller
           // brackets the activity lease around this promise, so resolving early reports the
           // model idle while it is still streaming tokens — long enough for the eviction
@@ -980,6 +1468,28 @@ export function createGateway (options) {
 
   function isEmbeddingsPath (url) {
     return canonicalGatewayPath(url) === '/v1/embeddings';
+  }
+
+  /**
+   * `POST /v1/responses` is forwarded to Foundry unchanged. Its body is read so the request
+   * names its model and holds an activity lease, which keeps idle eviction from unloading the
+   * model mid-response even for a caller that may not autoload.
+   */
+  function isResponsesPath (url) {
+    return canonicalGatewayPath(url) === '/v1/responses';
+  }
+
+  /** `POST /v1/rank` and `POST /v1/systemone`: non-generative sessions Foundry added in SDK 2.5.0. */
+  function isNonGenerativePath (url) {
+    const route = canonicalGatewayPath(url);
+    return route === '/v1/rank' || route === '/v1/systemone';
+  }
+
+  /** The catalog task a ranking or decision route needs, or null for any other route. */
+  function nonGenerativeTask (url) {
+    const route = classifyGatewayRoute(url);
+    if (route === 'rank') return 'ranking';
+    return route === 'decision' ? 'decision' : null;
   }
 
   function isEventStream (contentType) {
@@ -1232,11 +1742,12 @@ export function createGateway (options) {
       const closing = beginStop();
       if (force) {
         generation += 1;
+        validationWorker?.terminate();
         rewrites.clear();
         agent.destroy();
         server.closeAllConnections?.();
       }
-      return closing;
+      return Promise.all([closing, validationChain]).then(() => {});
     },
   };
 }

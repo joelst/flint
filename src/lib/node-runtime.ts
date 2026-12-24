@@ -154,7 +154,7 @@ export function buildNodeTooOldMessage(
     'Windows (optional): winget install OpenJS.NodeJS.LTS',
     'macOS (optional): brew install node',
     '',
-    'Or rebuild with `npm run ensure:node` so the app uses the bundled Node 22 runtime.',
+    'Or rebuild with `npm run ensure:node` so the app uses the bundled Node 26 runtime.',
   ].join('\n');
 }
 

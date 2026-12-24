@@ -39,7 +39,7 @@ contract + sidecar E2E + packaged Windows smoke in PRODUCT_PLAN Wave 7).
 - [ ] **No component-test layer** — `@testing-library/svelte` is a dependency; no
       `*.svelte` tests exercise UI. Out of the 1.0 bar.
 - [ ] **Coverage allowlist blind spots** — `vite.config.js` measures an allowlist of
-      43 files at 97/94/84/95, deliberately set just under actual so regressions fail.
+      files at 97/94/84/95, deliberately set just under actual so regressions fail.
       Outside the allowlist: `src/lib/sdk.ts` and `sidecar/foundry-sidecar.js`, both
       core paths. Add them as they gain tests rather than widening the allowlist and
       dropping the thresholds to accommodate them.
@@ -50,6 +50,18 @@ contract + sidecar E2E + packaged Windows smoke in PRODUCT_PLAN Wave 7).
       Preserve one model-manager authority and separate-process crash isolation;
       do not keep competing JS/Rust runtimes or replay uncertain operations. Gate:
       [PRODUCT_PLAN.md](./PRODUCT_PLAN.md)#gate-for-reconsidering-a-rust-runtime-replacement.
+- [ ] **Runtime contract suite** — golden JSON-lines transcripts (service
+      start/stop with rollback, load/unload, cancel during download, partial
+      accelerator registration, process-kill recovery, gateway autoload and
+      replay) runnable against any runtime executable. It is the missing row of the
+      Rust gate and is useful before any Rust work. See
+      [PLATFORM_REVIEW.md](./PLATFORM_REVIEW.md#rust).
+- [ ] **BYOM import blocks the sidecar event loop** — import copies with
+      synchronous `copyFileSync` and retries with `Atomics.wait`. Replace both with
+      async equivalents; no toolchain change needed.
+- [ ] **Port `web-tool.js` to the Rust host (optional)** — only after shared
+      table-driven vectors keep `web-address-policy.js` and its Rust counterpart in
+      agreement; it does not remove Node by itself.
 - [ ] **Shrink the bundled-Node spawn surface** — packaged builds already ship Node
       22, so end users do not install Node. Remaining work is attack-surface
       reduction, not restoring a user-visible Node requirement.
@@ -64,6 +76,33 @@ contract + sidecar E2E + packaged Windows smoke in PRODUCT_PLAN Wave 7).
       when JSON is within the bounded normalization threshold; larger JSON responses
       remain byte-preserving pass-through. Broader endpoint capability conformance
       remains open.
+- [ ] **Qualify ranking and decision beyond one macOS model** — experimental, not
+      a release gate. `kev-0.8b` (CPU) runs through IPC `decide` and the gateway
+      `/v1/systemone` on macOS. Still open: `clm-v0.1-8b` ranking on any host, a
+      Windows host and GPU builds, the Try it panel in the installed app, and
+      `kev-4b`. Record the native wording for an unloaded model on `/v1/rank`
+      (the gateway no longer relies on it, because it settles residency before
+      forwarding).
+- [ ] **Filter `/v1/models` to downloaded models** — on SDK 2.5.0 (macOS) the native
+      listing carried all 90 catalog variants while two were cached, and the gateway
+      passes it through, so Open WebUI, Continue and similar pickers can offer builds
+      that are not downloaded. Flint's own endpoint self-test already skips them. Not yet
+      checked on older SDKs. Filter with the cached-model
+      registry, keeping local registrations, and add a gateway test.
+- [ ] **Virtual model aliases** (`flint/fast` → a model) — deferred. Needs
+      collision and cycle handling, a cached-only and remote-autoload policy,
+      physical-model leases, self-test mapping, and reporting a routed variant only
+      when the load confirms it. No silent fallback. See
+      [PLATFORM_REVIEW.md](./PLATFORM_REVIEW.md#request-routing).
+- [ ] **Peer OpenAI-compatible endpoints** (Llama on Windows, Ollama, LM Studio) in
+      Compare and Benchmark, labelled with runtime and format; then gateway
+      federation. Needs endpoint profiles with secrets outside `localStorage`.
+- [ ] **Azure ML registry catalog** (`CatalogType.AzureRegistry`) — needs native API
+      v4, an Azure identity, and a registry to test against. See
+      [PLATFORM_REVIEW.md](./PLATFORM_REVIEW.md#azure-ml-registry-catalog-not-wired).
+- [ ] **Promote `research-needed` integrations** (OpenCode, Codex CLI, Cline, Zed,
+      Hermes Agent, Droid, Pi, desktop chat clients) with a recorded run against a
+      live endpoint each.
 - [ ] **Recorded BYOM embedding recipe** — gateway autoload and `embedTexts` are
       present (PRODUCT_PLAN Wave 9). The cached Qwen3 0.6B catalog model passed
       `/v1/embeddings` and `embedTexts` IPC; the cached 8B model passed both
@@ -74,7 +113,8 @@ contract + sidecar E2E + packaged Windows smoke in PRODUCT_PLAN Wave 7).
       `azureml://registries/azureml/models/qwen3-embedding-0.6b-cuda-gpu/versions/1`
       with Apache-2.0 licensing; the candidate upstream
       [Qwen/Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B/tree/97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3)
-      is pinned to that Hub revision, and Flint pins SDK/core 2.4.0. Available
+      is pinned to that Hub revision. This evidence is from SDK/core 2.4.0; Flint
+      now pins 2.5.0 and none of it has been re-run there. Available
       metadata does not tie the registry export to that source commit. The
       pinned candidate procedure is recorded in
       [the Olive recipe note](./spikes/qwen3-embedding-olive-recipe.md); fresh
@@ -135,6 +175,14 @@ contract + sidecar E2E + packaged Windows smoke in PRODUCT_PLAN Wave 7).
 
 ## Dependencies
 
+- [ ] **Trial TypeScript 7.x** on a branch (`~6.0.3` today); `checkJs` over the
+      sidecar is untested there.
+- [ ] **Rust release profile** — no `[profile.release]` or `rust-version`. Add
+      `lto`/`strip`/`codegen-units`; do not use `panic = "abort"` until
+      child-process cleanup is tested.
+- [ ] **Migrate `tauri-plugin-shell::open` to the opener plugin** when upstream
+      removes it; update `security-boundary.test.ts` and the capability ACL
+      together.
 - [ ] **macOS quarantines the SDK's ad-hoc-signed dylib** — see docs/DEVELOPMENT.md.
       Not fixable here (Microsoft would need to notarize it); revisit when the SDK
       pin moves. Separate from Flint.app signing, which is a post-1.0 calendar item.
@@ -208,6 +256,12 @@ first per [PRODUCT_PLAN.md](./PRODUCT_PLAN.md) — these are not 1.0 work.
       Signing Flint.app does not un-quarantine the SDK dylib. Budget the paid
       Developer ID and dogfood Gatekeeper-clean installs only as a post-1.0
       calendar item.
+- [ ] **Playground thread actions** — regenerate, edit and resend, delete from
+      here, branching. Each mutates history, so each needs in-flight cancellation
+      with late completions ignored, a commit through the single-key archive write
+      that surfaces a failed write, and no extension of the frozen
+      `flint-chat-persist` thread. See
+      [PLATFORM_REVIEW.md](./PLATFORM_REVIEW.md#playground-versus-other-tools).
 - [ ] **Broad tool-calling execution layer** — shell, file, authenticated HTTP,
       browser automation, uploads, and autonomous multi-step loops remain
       post-1.0. Delegate agent loops to purpose-built tools (OpenClaw, Scout,
@@ -221,8 +275,9 @@ first per [PRODUCT_PLAN.md](./PRODUCT_PLAN.md) — these are not 1.0 work.
 - [ ] **RAG (local file indexing)** — extend the bounded request-only URL context pattern
       from a single public page to an indexed local knowledge base
       (embedded vector store). Show retrieved chunks and sources in the UI, following
-      the URL-fetch chip precedent. Needs an embedding model — the Foundry catalog ships
-      zero; see the `/v1/embeddings` item above.
+      the URL-fetch chip precedent. Needs an embedding model — the 2.4.0 catalog lists
+      `qwen3-embedding-0.6b` and `qwen3-embedding-8b`; the `/v1/embeddings` item above
+      records what passed on 2.4.0 and what is not yet re-run on 2.5.0.
 - [ ] **Workspace export/import** — bundle selected models, endpoint profiles, personas,
       conversation history, and settings for backup or migration. Exclude credentials;
       require re-entry on import.

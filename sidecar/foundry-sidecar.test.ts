@@ -2918,6 +2918,47 @@ describe('foundry-sidecar command schema validation', () => {
     expect(String(uninit.error)).not.toContain('Unknown command');
   });
 
+  it('rejects malformed rankCandidates and decide requests before init, then reports the missing init', async () => {
+    const ask = async (id: number, payload: object) => {
+      proc.stdin.write(`${JSON.stringify({ id, ...payload })}\n`);
+      return waitForLine(proc, (msg) => msg.id === id);
+    };
+    expect(String((await ask(51, { cmd: 'rankCandidates', model: 'm', answers: [] })).error))
+      .toMatch(/answers must be a non-empty array/);
+    expect(String((await ask(52, { cmd: 'rankCandidates', model: 'm', answers: ['a'], temperature: 0 })).error))
+      .toMatch(/temperature/);
+    expect(String((await ask(53, { cmd: 'rankCandidates', model: 'm', answers: ['a'], extra: 1 })).error))
+      .toMatch(/unknown field: extra/);
+    expect(String((await ask(54, { cmd: 'decide', model: 'm', questions: {} })).error))
+      .toMatch(/questions must be a non-empty object/);
+    expect(String((await ask(55, { cmd: 'decide', model: 'm', questions: { q: { type: 'noul' } }, temperature: 0.5 })).error))
+      .toMatch(/exactly 1/);
+    expect(String((await ask(56, { cmd: 'decide', model: 'm', questions: { q: { type: 'choice', criteria: {} } } })).error))
+      .toMatch(/1 to 255/);
+    expect(String((await ask(59, {
+      cmd: 'rankCandidates', model: 'm', answers: ['a'], variantId: 7,
+    })).error)).toMatch(/variantId.*non-empty string/);
+    expect(String((await ask(60, {
+      cmd: 'rankCandidates', model: 'm', answers: ['a'], variantId: 'm-variant:1',
+    })).error)).toMatch(/not initialized/);
+
+    const uninitRank = await ask(57, { cmd: 'rankCandidates', model: 'm', answers: ['a'] });
+    expect(String(uninitRank.error)).toMatch(/not initialized/);
+    const uninitDecide = await ask(58, { cmd: 'decide', model: 'm', questions: { q: { type: 'noul' } } });
+    expect(String(uninitDecide.error)).toMatch(/not initialized/);
+    expect(String(uninitDecide.error)).not.toContain('Unknown command');
+  });
+
+  it('rejects deeply nested decision data before the sidecar initialization guard', async () => {
+    const nested = `${'['.repeat(20_000)}0${']'.repeat(20_000)}`;
+    proc.stdin.write(
+      `{"id":61,"cmd":"decide","model":"m","questions":{"q":{"type":"noul","extra":${nested}}},"temperature":1}\n`,
+    );
+    const res = await waitForLine(proc, (msg) => msg.id === 61);
+    expect(String(res.error)).toMatch(/nested too deeply to serialize/i);
+    expect(String(res.error)).not.toContain('not initialized');
+  });
+
   it('rejects cancelChatRequest with non-numeric requestId', async () => {
     proc.stdin.write(`${JSON.stringify({ id: 14, cmd: 'cancelChatRequest', requestId: 'not-a-number' })}\n`);
     const res = await waitForLine(proc, (msg) => msg.id === 14);
@@ -5889,5 +5930,546 @@ describe('accelerator registration queue', () => {
       await killAndWait(proc);
       rmSync(homeDir, { recursive: true, force: true });
     }
+  }, 30000);
+});
+
+describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
+  type NonGenerativeMode = 'sessions' | 'no-sessions' | 'rank-error';
+
+  function fakeSdk(mode: NonGenerativeMode) {
+    const hasSessions = mode !== 'no-sessions';
+    return [
+      "import fs from 'node:fs';",
+      "import http from 'node:http';",
+      "import { AsyncLocalStorage, createHook } from 'node:async_hooks';",
+      'const requestScope = new AsyncLocalStorage();',
+      'const roots = new Map();',
+      'const signal = (event) => fs.appendFileSync(process.env.FLINT_TEST_EVENT_LOG, event + "\\n");',
+      'const note = (event) => {',
+      '  signal(event);',
+      '  const scope = requestScope.getStore();',
+      '  if (scope) signal("sdk:" + scope.id + ":" + event);',
+      '};',
+      // Observe actual promise registration/settlement without adding hooks to runtime code.
+      'createHook({',
+      '  init(asyncId, type) {',
+      '    const scope = requestScope.getStore();',
+      '    if (type !== "PROMISE" || !scope || (scope.root && scope.queued)) return;',
+      '    const stack = new Error().stack;',
+      '    if (!scope.root && stack.includes("at handleRequest (")) { scope.root = asyncId; roots.set(asyncId, scope); }',
+      '    if (!scope.queued && stack.includes("at withSweepLock (")) { scope.queued = true; signal("sweep-queued:" + scope.id); }',
+      '  },',
+      '  promiseResolve(asyncId) {',
+      '    const scope = roots.get(asyncId);',
+      '    if (scope) { roots.delete(asyncId); signal("http-settled:" + scope.id); }',
+      '  },',
+      '}).enable();',
+      'const emit = http.Server.prototype.emit;',
+      'http.Server.prototype.emit = function(event, ...args) {',
+      '  const [req, res] = args;',
+      '  const id = event === "request" && req.headers["x-flint-test-request"];',
+      '  if (!id) return Reflect.apply(emit, this, [event, ...args]);',
+      '  signal("http-arrived:" + id);',
+      '  res.once("close", () => signal("http-closed:" + id));',
+      '  return requestScope.run({ id, root: null, queued: false }, () => Reflect.apply(emit, this, [event, ...args]));',
+      '};',
+      'class FakeModel {',
+      '  constructor(alias) {',
+      "    this.id = 'fake-rank-variant'; this.alias = alias; this.loaded = false;",
+      "    this.info = { task: alias === 'fake-decision' ? 'decision' : alias === 'fake-legacy' ? 'text-ranking' : alias === 'fake-chat' ? 'chat-completion' : 'ranking' };",
+      "    this.isCached = alias !== 'fake-uncached';",
+      '  }',
+      "  selectVariant(variant) { this.id = variant.id; note('variant-selected:' + variant.id); }",
+      // `fake-unconfirmed` loads without error but never reports itself loaded.
+      "  async load() { note('model-loaded:' + this.alias); this.loaded = this.alias !== 'fake-unconfirmed'; }",
+      // While the hold file exists a native unload does not finish, so a test can keep the
+      // eviction sweep lock held for as long as it needs.
+      "  async unload() { note('model-unloaded:' + this.alias); this.unloading = true; while (fs.existsSync(process.env.FLINT_TEST_HOLD_UNLOAD)) await new Promise((resolve) => setTimeout(resolve, 10)); this.loaded = false; this.unloading = false; }",
+      // `fake-unknown` cannot report its state at all. A decision or chat model reports itself
+      // unloaded while the evict flag exists. While the hold-isLoaded file exists, every
+      // isLoaded() after the first N (the file's first field) waits for the file to go.
+      // A new specification explicitly resets the counter for the next control phase.
+      "  isLoaded() {",
+      "    if (this.unloading) return false;",
+      "    const evicted = (this.alias === 'fake-chat' || this.alias === 'fake-decision') && fs.existsSync(process.env.FLINT_TEST_EVICT_FLAG);",
+      "    const answer = evicted ? false : this.alias === 'fake-unknown' ? undefined : this.loaded;",
+      "    const hold = process.env.FLINT_TEST_HOLD_ISLOADED;",
+      "    if (!fs.existsSync(hold)) return answer;",
+      "    const specification = fs.readFileSync(hold, 'utf8');",
+      "    if (this.holdSpecification !== specification) { this.holdSpecification = specification; this.heldCalls = 0; }",
+      "    this.heldCalls += 1;",
+      "    if (this.heldCalls <= (Number(specification.split(':')[0]) || 0)) return answer;",
+      "    note('isloaded-held:' + this.alias);",
+      "    return (async () => { while (fs.existsSync(hold)) await new Promise((resolve) => setTimeout(resolve, 10)); return answer; })();",
+      "  }",
+      "  getExecutionProvider() { return 'CPUExecutionProvider'; }",
+      '}',
+      'class FakeRankingSession {',
+      "  constructor(model) { note('rank-session-created:' + model.id); }",
+      '  async rank(request) {',
+      "    note('rank:' + JSON.stringify(request));",
+      `    if (${JSON.stringify(mode)} === 'rank-error') throw new Error('native ranking failed');`,
+      "    return { model: 'fake-rank-variant', ranked: request.answers.map((candidate, index) => ({ rank: index + 1, id: String(index), index, candidate, prob: 1 / (index + 1) })) };",
+      '  }',
+      "  dispose() { note('rank-session-disposed'); }",
+      '}',
+      'class FakeDecisionSession {',
+      "  constructor(model) { note('decision-session-created:' + model.id); }",
+      '  async decide(request) {',
+      "    note('decide:' + JSON.stringify(request));",
+      "    return { model: 'fake-rank-variant', answers: { q: { type: 'noul', noul: 1 } }, usage: { billing_units: 1 } };",
+      '  }',
+      "  dispose() { note('decision-session-disposed'); }",
+      '}',
+      'class FakeManager {',
+      '  constructor() {',
+      '    this.urls = [];',
+      "    const rows = () => ['fake-model', 'fake-decision', 'fake-chat', 'fake-unconfirmed', 'fake-unknown'].map((alias) => ({ alias, id: alias + '-variant:1', variants: [{ id: alias + '-variant:1', isCached: true }] }));",
+      '    this.catalog = {',
+      '      getModel: async (alias) => new FakeModel(alias),',
+      "      getModelVariant: async (id) => ({ id, info: { task: id.includes('decision') ? 'decision' : 'ranking' }, isCached: true }),",
+      '      getModels: async () => rows(),',
+      '      getCachedModels: async () => rows().map(({ alias, id }) => ({ alias, id })),',
+      '    };',
+      '  }',
+      "  startWebService() { this.urls = ['http://127.0.0.1:' + process.env.FLINT_TEST_UPSTREAM_PORT]; }",
+      '  stopWebService() {}',
+      '  static create() { return new FakeManager(); }',
+      '}',
+      `export { FakeManager as FoundryLocalManager${hasSessions ? ', FakeRankingSession as RankingSession, FakeDecisionSession as DecisionSession' : ''} };`,
+    ].join('\n');
+  }
+
+  let homeDir: string;
+  let eventLog: string;
+  let proc: ChildProcessWithoutNullStreams;
+
+  const events = () => {
+    try {
+      return readFileSync(eventLog, 'utf8').split('\n').filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  const send = (msg: object) => proc.stdin.write(`${JSON.stringify(msg)}\n`);
+  const reply = (id: number) => waitForLine(proc, (msg) => msg.id === id, 10000);
+
+  async function startSidecar(mode: NonGenerativeMode, upstreamPort = 0) {
+    homeDir = mkdtempSync(join(process.cwd(), '.flint-sidecar-nongen-'));
+    eventLog = join(homeDir, 'events.log');
+    const corePath = join(homeDir, 'fake-core.dylib');
+    writeFileSync(corePath, '');
+    const loaderPath = join(homeDir, 'fake-sdk-loader.mjs');
+    writeFileSync(loaderPath, [
+      `const sdk = ${JSON.stringify(fakeSdk(mode))};`,
+      'export async function resolve(specifier, context, nextResolve) {',
+      "  if (specifier === 'foundry-local-sdk') return { url: 'data:text/javascript,' + encodeURIComponent(sdk), shortCircuit: true };",
+      '  return nextResolve(specifier, context);',
+      '}',
+      'export async function load(url, context, nextLoad) {',
+      "  if (url.startsWith('data:text/javascript,')) return { format: 'module', source: decodeURIComponent(url.slice('data:text/javascript,'.length)), shortCircuit: true };",
+      '  return nextLoad(url, context);',
+      '}',
+    ].join('\n'));
+    proc = spawn(process.execPath, [
+      '--experimental-loader', pathToFileURL(loaderPath).href, 'sidecar/foundry-sidecar.js',
+    ], {
+      cwd: process.cwd(),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: {
+        ...process.env,
+        HOME: homeDir,
+        USERPROFILE: homeDir,
+        FLINT_FOUNDRY_CORE_PATH: corePath,
+        FLINT_TEST_EVENT_LOG: eventLog,
+        FLINT_TEST_EVICT_FLAG: join(homeDir, 'evicted.flag'),
+        FLINT_TEST_HOLD_UNLOAD: join(homeDir, 'hold-unload.flag'),
+        FLINT_TEST_HOLD_ISLOADED: join(homeDir, 'hold-isloaded.flag'),
+        FLINT_TEST_UPSTREAM_PORT: String(upstreamPort),
+      },
+    });
+    await waitForLine(proc, (msg) => msg.ready === true);
+    const init = reply(1);
+    send({ id: 1, cmd: 'init', appName: 'flint-test', logLevel: 'info' });
+    expect((await init).ok).toBe(true);
+  }
+
+  afterEach(async () => {
+    await killAndWait(proc);
+    rmSync(homeDir, { recursive: true, force: true });
+  });
+
+  it('ranks candidates through a fresh RankingSession bound to the loaded model and disposes it', async () => {
+    await startSidecar('sessions');
+    const ranked = reply(2);
+    send({ id: 2, cmd: 'rankCandidates', model: 'fake-model', answers: ['a', 'b'], question: 'which?' });
+    const res = await ranked;
+    expect(res.ok).toBe(true);
+    expect(res.result.ranked.map((row: { candidate: string }) => row.candidate)).toEqual(['a', 'b']);
+    expect(events()).toEqual([
+      'model-loaded:fake-model',
+      'rank-session-created:fake-rank-variant',
+      'rank:{"answers":["a","b"],"question":"which?"}',
+      'rank-session-disposed',
+    ]);
+  }, 30000);
+
+  it('loads the explicitly selected cached variant for a ranking session', async () => {
+    await startSidecar('sessions');
+    const loaded = reply(2);
+    send({ id: 2, cmd: 'load', alias: 'fake-model' });
+    expect((await loaded).ok).toBe(true);
+
+    const ranked = reply(3);
+    send({
+      id: 3,
+      cmd: 'rankCandidates',
+      model: 'fake-model',
+      variantId: 'fake-model-variant:1',
+      answers: ['a'],
+    });
+    const res = await ranked;
+    expect(res.ok).toBe(true);
+    expect(events()).toContain('model-unloaded:fake-model');
+    expect(events()).toContain('variant-selected:fake-model-variant:1');
+    expect(events()).toContain('rank-session-created:fake-model-variant:1');
+  }, 30000);
+
+  it('decides through a DecisionSession and does not send the model name in the request body', async () => {
+    await startSidecar('sessions');
+    const decided = reply(2);
+    send({ id: 2, cmd: 'decide', model: 'fake-decision', questions: { q: { type: 'noul' } }, temperature: 1 });
+    const res = await decided;
+    expect(res.ok).toBe(true);
+    expect(res.result.usage).toEqual({ billing_units: 1 });
+    expect(events()).toContain('decide:{"questions":{"q":{"type":"noul"}},"temperature":1}');
+    expect(events()).toContain('decision-session-disposed');
+  }, 30000);
+
+  it('loads the explicitly selected cached variant for a decision session', async () => {
+    await startSidecar('sessions');
+    const decided = reply(2);
+    send({
+      id: 2,
+      cmd: 'decide',
+      model: 'fake-decision',
+      variantId: 'fake-decision-variant:1',
+      questions: { q: { type: 'noul' } },
+      temperature: 1,
+    });
+    const res = await decided;
+    expect(res.ok).toBe(true);
+    expect(events()).toContain('variant-selected:fake-decision-variant:1');
+    expect(events()).toContain('decision-session-created:fake-decision-variant:1');
+    expect(events()).toContain('decision-session-disposed');
+  }, 30000);
+
+  it('surfaces a native ranking failure without leaving the session open', async () => {
+    await startSidecar('rank-error');
+    const ranked = reply(2);
+    send({ id: 2, cmd: 'rankCandidates', model: 'fake-model', answers: ['a'] });
+    const res = await ranked;
+    expect(String(res.error)).toMatch(/Ranking failed for model 'fake-rank-variant': native ranking failed/);
+    expect(events()).toContain('rank-session-disposed');
+  }, 30000);
+
+  it('says the runtime is too old when the SDK has no RankingSession', async () => {
+    await startSidecar('no-sessions');
+    const ranked = reply(2);
+    send({ id: 2, cmd: 'rankCandidates', model: 'fake-model', answers: ['a'] });
+    const res = await ranked;
+    expect(String(res.error)).toMatch(/no RankingSession.*SDK 2\.5\.0 or newer/);
+    expect(events()).toEqual([]);
+  }, 30000);
+
+  it.each([
+    ['a decision model asked to rank', 'rankCandidates', 'fake-decision', /has task 'decision'; this request needs a 'ranking' model/],
+    ['a ranking model asked to decide', 'decide', 'fake-model', /has task 'ranking'; this request needs a 'decision' model/],
+    ['a legacy-spelled task', 'rankCandidates', 'fake-legacy', /has task 'text-ranking'; this request needs a 'ranking' model/],
+    ['a model that is not downloaded', 'rankCandidates', 'fake-uncached', /not in the local cache.*selects for this device is not downloaded/],
+  ])('refuses %s before anything is loaded', async (_label, cmd, model, message) => {
+    await startSidecar('sessions');
+    const refused = reply(2);
+    send(cmd === 'rankCandidates'
+      ? { id: 2, cmd, model, answers: ['a'] }
+      : { id: 2, cmd, model, questions: { q: { type: 'noul' } } });
+    const res = await refused;
+    expect(String(res.error)).toMatch(message);
+    expect(events()).toEqual([]);
+  }, 30000);
+
+  it('refuses a pooled model of another task instead of reloading it after the runtime unloaded it', async () => {
+    await startSidecar('sessions');
+    const loaded = reply(2);
+    send({ id: 2, cmd: 'load', alias: 'fake-chat' });
+    expect((await loaded).ok).toBe(true);
+    expect(events()).toEqual(['model-loaded:fake-chat']);
+
+    // The runtime drops the build on its own; the pool still holds the entry.
+    writeFileSync(join(homeDir, 'evicted.flag'), '');
+    const ranked = reply(3);
+    send({ id: 3, cmd: 'rankCandidates', model: 'fake-chat', answers: ['a'] });
+    const res = await ranked;
+    expect(String(res.error)).toMatch(/has task 'chat-completion'; this request needs a 'ranking' model/);
+    expect(events()).toEqual(['model-loaded:fake-chat']);
+  }, 30000);
+
+  describe('through the gateway', () => {
+    let upstream: Server;
+    let upstreamHits: Array<{ url: string, body: string }>;
+
+    beforeEach(async () => {
+      upstreamHits = [];
+      upstream = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk) => chunks.push(chunk));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
+          if (req.url === '/status') {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.end('{}');
+            return;
+          }
+          upstreamHits.push({ url: req.url ?? '', body });
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ model: JSON.parse(body).model, ranked: [] }));
+        });
+      });
+      await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    });
+
+    afterEach(async () => {
+      await closeServer(upstream);
+    });
+
+    async function startGatewayFor(mode: NonGenerativeMode = 'sessions') {
+      await startSidecar(mode, (upstream.address() as AddressInfo).port);
+      const started = reply(2);
+      send({ id: 2, cmd: 'startService', port: 0, bindAddress: '127.0.0.1' });
+      const res = await started;
+      expect(res.ok).toBe(true);
+      return Number(new URL(res.endpoint).port);
+    }
+
+    function postRank(port: number, model: string) {
+      const body = JSON.stringify({ model, answers: ['a'], question: 'q' });
+      return new Promise<{ status: number, body: string }>((resolve, reject) => {
+        const req = httpRequest({
+          host: '127.0.0.1', port, path: '/v1/rank', method: 'POST',
+          headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+        }, (response) => {
+          const chunks: Buffer[] = [];
+          response.on('data', (chunk) => chunks.push(chunk));
+          response.on('end', () => resolve({ status: response.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+        });
+        req.on('error', reject);
+        req.end(body);
+      });
+    }
+
+    it('loads a cached ranking model through the pool and forwards it under its variant id', async () => {
+      const port = await startGatewayFor();
+      const res = await postRank(port, 'fake-model');
+      expect(res.status).toBe(200);
+      expect(events()).toContain('model-loaded:fake-model');
+      expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
+    }, 30000);
+
+    it('refuses a cached model of another task before loading it, and forwards nothing', async () => {
+      const port = await startGatewayFor();
+      const res = await postRank(port, 'fake-chat');
+      expect(res.status).toBe(400);
+      expect(JSON.parse(res.body).error.message).toMatch(/has task 'chat-completion'; this request needs a 'ranking' model/);
+      expect(events()).toEqual([]);
+      expect(upstreamHits).toEqual([]);
+    }, 30000);
+
+    it.each(['fake-unconfirmed', 'fake-unknown'])('forwards nothing when the runtime does not confirm %s is loaded after the load', async (model) => {
+      const port = await startGatewayFor();
+      const res = await postRank(port, model);
+      expect(res.status).toBe(503);
+      expect(JSON.parse(res.body).error.message).toContain('could not be confirmed as loaded');
+      expect(upstreamHits).toEqual([]);
+    }, 30000);
+
+    let requestId = 0;
+    function observedRequest(port: number, route: 'rank' | 'systemone' = 'rank') {
+      const id = String(++requestId);
+      const body = JSON.stringify(route === 'rank'
+        ? { model: 'fake-model', answers: ['a'], question: 'q' }
+        : { model: 'fake-decision', questions: { q: { type: 'noul' } } });
+      let client: ReturnType<typeof httpRequest>;
+      const response = new Promise<{ status: number, body: string, error?: string }>((resolve) => {
+        client = httpRequest({
+          host: '127.0.0.1', port, path: `/v1/${route}`, method: 'POST', agent: false,
+          headers: {
+            'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+            'x-flint-test-request': id,
+          },
+        }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => resolve({
+            status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'),
+          }));
+        });
+        client.on('error', (error) => resolve({ status: 0, body: '', error: error.message }));
+        client.end(body);
+      });
+      return {
+        response,
+        arrived: () => waitForSidecarEvent(`http-arrived:${id}`),
+        queued: () => waitForSidecarEvent(`sweep-queued:${id}`),
+        native: (event: string) => waitForSidecarEvent(`sdk:${id}:${event}`),
+        completed: () => waitForSidecarEvent(`http-settled:${id}`),
+        disconnect: async () => {
+          client.socket?.resetAndDestroy();
+          client.destroy();
+          await response;
+          await waitForSidecarEvent(`http-closed:${id}`);
+        },
+      };
+    }
+
+    async function waitForSidecarEvent(event: string) {
+      const deadline = Date.now() + 5000;
+      while (!events().includes(event)) {
+        if (Date.now() > deadline) throw new Error(`Timed out waiting for ${event}`);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+
+    async function loadViaIpc(id: number, alias: string) {
+      const loaded = reply(id);
+      send({ id, cmd: 'load', alias });
+      expect((await loaded).ok).toBe(true);
+    }
+
+    async function capResidentModels(maxResident = 1) {
+      const capped = reply(90);
+      send({ id: 90, cmd: 'setEvictionConfig', maxResidentEnabled: true, maxResident });
+      expect((await capped).ok).toBe(true);
+    }
+
+    const holdUnload = () => writeFileSync(join(homeDir, 'hold-unload.flag'), '');
+    const releaseUnload = () => rmSync(join(homeDir, 'hold-unload.flag'));
+
+    it('evicts nothing for a client that left while its admission waited behind another model\'s eviction', async () => {
+      const port = await startGatewayFor();
+      await loadViaIpc(3, 'held-a');
+      await loadViaIpc(4, 'held-b');
+      await capResidentModels(2);
+      // Loading a third model evicts the oldest, and that unload is held, so the sweep lock
+      // stays taken while the rank request queues behind it.
+      holdUnload();
+      const third = reply(5);
+      send({ id: 5, cmd: 'load', alias: 'held-c' });
+      await waitForSidecarEvent('model-unloaded:held-a');
+
+      const client = observedRequest(port);
+      await client.arrived();
+      await client.queued();
+      await client.disconnect();
+      releaseUnload();
+      expect((await third).ok).toBe(true);
+      await client.completed();
+      // Left alone, the request's own sweep would now have unloaded held-b to make room.
+      expect(events()).not.toContain('model-unloaded:held-b');
+      expect(events()).not.toContain('model-loaded:fake-model');
+      expect(upstreamHits).toEqual([]);
+    }, 30000);
+
+    // The same observed queue with a connected client must evict, load and forward.
+    it('evicts and loads in the same queued admission when the client stays', async () => {
+      const port = await startGatewayFor();
+      await loadViaIpc(3, 'held-a');
+      await loadViaIpc(4, 'held-b');
+      await capResidentModels(2);
+      holdUnload();
+      const third = reply(5);
+      send({ id: 5, cmd: 'load', alias: 'held-c' });
+      await waitForSidecarEvent('model-unloaded:held-a');
+
+      const client = observedRequest(port);
+      await client.arrived();
+      await client.queued();
+      releaseUnload();
+      expect((await third).ok).toBe(true);
+      expect((await client.response).status).toBe(200);
+      await client.completed();
+      await client.native('model-unloaded:held-b');
+      await client.native('model-loaded:fake-model');
+      expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
+    }, 30000);
+
+    it('loads nothing for a client that left while its own admission was evicting another model', async () => {
+      const port = await startGatewayFor();
+      await capResidentModels();
+      for (const disconnect of [true, false]) {
+        await loadViaIpc(disconnect ? 3 : 4, 'fake-decision');
+        holdUnload();
+        const client = observedRequest(port);
+        await client.arrived();
+        await client.queued();
+        await client.native('model-unloaded:fake-decision');
+        if (disconnect) await client.disconnect();
+        releaseUnload();
+        await client.completed();
+        if (disconnect) {
+          expect(events()).not.toContain('model-loaded:fake-model');
+          expect(upstreamHits).toEqual([]);
+        } else {
+          expect((await client.response).status).toBe(200);
+          await client.native('model-loaded:fake-model');
+          expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
+        }
+      }
+    }, 30000);
+    it('reloads nothing for a client that left while the runtime state of a pooled model was read', async () => {
+      const port = await startGatewayFor();
+      await loadViaIpc(3, 'fake-decision');
+      // The runtime drops the build on its own; the pool still holds the entry. The first
+      // isLoaded() is the gateway's own residency check, the second is the load's. Each
+      // phase gives the fake a fresh explicit counter epoch, including the connected control.
+      for (const disconnect of [true, false]) {
+        writeFileSync(join(homeDir, 'evicted.flag'), '');
+        writeFileSync(join(homeDir, 'hold-isloaded.flag'), `1:${disconnect}`);
+        const client = observedRequest(port, 'systemone');
+        await client.arrived();
+        await client.native('isloaded-held:fake-decision');
+        if (disconnect) await client.disconnect();
+        rmSync(join(homeDir, 'evicted.flag'));
+        rmSync(join(homeDir, 'hold-isloaded.flag'));
+        await client.completed();
+        if (disconnect) {
+          expect(events().filter((event) => event === 'model-loaded:fake-decision')).toHaveLength(1);
+          expect(upstreamHits).toEqual([]);
+        } else {
+          expect((await client.response).status).toBe(200);
+          expect(events().filter((event) => event === 'model-loaded:fake-decision')).toHaveLength(2);
+          expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
+        }
+      }
+    }, 30000);
+  });
+
+  it('refuses to run while a benchmark holds exclusive admission', async () => {
+    await startSidecar('sessions');
+    const exclusive = reply(2);
+    send({ id: 2, cmd: 'setBenchmarkExclusive', exclusive: true });
+    expect((await exclusive).ok).toBe(true);
+    const ranked = reply(3);
+    send({ id: 3, cmd: 'rankCandidates', model: 'fake-model', answers: ['a'] });
+    const res = await ranked;
+    expect(String(res.error)).toMatch(/benchmark run is active/);
+    expect(res.certainty).toBe('cancelled');
+    expect(events()).toEqual([]);
+
+    const decided = reply(4);
+    send({ id: 4, cmd: 'decide', model: 'fake-model', questions: { q: { type: 'noul' } } });
+    const decidedRes = await decided;
+    expect(String(decidedRes.error)).toMatch(/benchmark run is active/);
+    expect(decidedRes.certainty).toBe('cancelled');
+    expect(events()).toEqual([]);
   }, 30000);
 });

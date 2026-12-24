@@ -76,8 +76,8 @@ function main() {
   }
   const version = (ver.stdout || ver.stderr || '').trim();
   console.log(`  ✓ version: ${version}`);
-  if (!/^v?22\./.test(version)) {
-    console.error(`  ✗ expected Node 22.x, got ${version}`);
+  if (!/^v?26\./.test(version)) {
+    console.error(`  ✗ expected Node 26.x, got ${version}`);
     process.exit(1);
   }
 
@@ -171,7 +171,7 @@ try {
       .map((l) => `  ✓ ${l}`)
       .join('\n'),
   );
-  console.log('\nSmoke passed: bundled Node 22 + foundry-local-sdk native load.');
+  console.log('\nSmoke passed: bundled Node 26 + foundry-local-sdk native load.');
 }
 
 main();

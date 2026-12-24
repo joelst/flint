@@ -81,6 +81,8 @@ export const COMMAND_EFFECTS: Record<SidecarCommandName, OperationEffect> = {
   chatCompletion: 'effectful',
   transcribeAudio: 'effectful',
   embedTexts: 'effectful',
+  rankCandidates: 'effectful',
+  decide: 'effectful',
 
   // Records an intent to stop. It does not itself confirm that anything stopped.
   cancelDownload: 'effectful',

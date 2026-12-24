@@ -1,7 +1,7 @@
 # Flint reliability execution plan
 
-**Status:** **0.10.0** is the current published stable release. **0.11.0** is
-the next release and targets SDK 2.4.1 / real-BYOM qualification below. The external
+**Status:** **0.10.0** is the current published stable release. The tree is
+versioned **0.11.0**, with SDK 2.5.0 / real-BYOM qualification below. The external
 Llama 3.2 3B ONNX GenAI model has passed CPU registration, IPC chat, and
 buffered/streaming gateway chat on SDK 2.4.0, both as a metadata-free copy and
 as a metadata-bearing link, with unchanged source hashes and confirmed shutdown.
@@ -14,42 +14,78 @@ evidence remain. No 1.0 date until the remaining process gates in
 
 **Release ownership:** [CHANGELOG.md](../CHANGELOG.md) owns version assignments and release history. [RELEASE_ROADMAP.md](../RELEASE_ROADMAP.md) owns the forward plan through 1.0 and the 1.0 release bar. This document owns 1.0 implementation sequencing and acceptance gates. [BACKLOG.md](./BACKLOG.md) holds deferred and post-1.0 work.
 
-## 0.11.0 SDK/BYOM release preparation
+## SDK/BYOM release preparation
 
-### SDK 2.4.1 and real BYOM shipping plan
+### SDK 2.5.0 and real BYOM shipping plan
 
-**Target:** 0.11.0 pins `foundry-local-sdk` and the matching native core at
-**2.4.1** exact. The pin is inclusive: the release qualifies the behavior
-shipped from 2.1.0 through the surfaces this package still supports. Ranking
-sessions, typed decisions, and the deprecated OpenAI client constructors stay
-out. The measurements below explicitly labeled SDK 2.4.0 are baseline
-evidence, not proof on 2.4.1; rerun the release gates on the exact new pin.
+**Target:** The next SDK/BYOM release pins `foundry-local-sdk` and the matching native core at
+**2.5.0** exact. The pin is inclusive: the release qualifies the behavior
+shipped from 2.1.0 through the surfaces this package still supports. The
+deprecated OpenAI client constructors stay out. Ranking sessions and typed
+decisions (new in 2.5.0) are exposed through the `rankCandidates` and `decide`
+IPC commands, the gateway's `/v1/rank` and `/v1/systemone` routes, and a Try it
+panel in the model details dialog. These are **experimental and not a release
+gate**: a `decision` model (`kev-0.8b`, CPU) has run through IPC and the gateway
+on macOS, and no `ranking` model, Windows host or GPU build has run
+([BACKLOG.md](./BACKLOG.md) owns the open qualification). The measurements below labeled SDK 2.4.0 or
+2.4.1 are baseline evidence, not proof on 2.5.0; rerun the release gates on the
+exact new pin.
 
-**Status:** The integration branch pins SDK 2.4.1; its prior broad model and
-packaging qualification is on 2.4.0, with focused 2.4.1 rechecks below. It
-contains local-catalog registration, merged frontend discovery, local load/delete
-handling, runtime version reporting, and live-probe scripts. The linked
+**Status:** The integration branch pins SDK 2.5.0; its prior broad model and
+packaging qualification is on 2.4.0, with focused 2.4.1 rechecks below. The
+2.5.0 package's JavaScript surface, native payload and catalog listing were
+inspected and the macOS payload validates. One `decision` model has run on macOS
+(see *2.5.0 sessions and catalogs*); that is an observation, not a release
+qualification. An unsigned Windows x64 package with SDK 2.5.0 and Node 26 has
+been built, its bundle verified, and its packaged runtime smoke-tested. Windows
+and macOS CI builds also passed the bundled Node and SDK native-load smoke.
+The installed app and broader real-model release gates remain unqualified on
+2.5.0. The branch contains local-catalog registration, merged
+frontend discovery, local load/delete handling, runtime version reporting, and
+live-probe scripts. The linked
 external-model spike demonstrates CPU inference through IPC and the
 session-backed OpenAI gateway on 2.4.0 for copy and link, including a copy whose
 source has no `inference_model.json`. Local automated gates, fresh unsigned
 target-specific Windows packaging, bundle verification, and executable runtime
-smoke passed on 2.4.0. These are not installed-app or 2.4.1 qualification.
-Do not publish until the gates below pass on 2.4.1.
-`.changeset/foundry-sdk-2.1.0.md` describes the
-2.1.0 integration. The SDK pin, coding-task, and shared-host changes have
-their own changesets.
+smoke passed on 2.4.0. These are not installed-app or 2.5.0 qualification.
+Do not publish until the gates below pass on 2.5.0.
 
-**Implementation sequence:** The existing model paths move onto exact 2.4.1,
+**Focused Windows 2.5.0 evidence:** The repository runtime with Node 26.15.1
+served cached Qwen2.5 0.5B CPU and CUDA variants through IPC and buffered/streaming gateway chat,
+including tool calls and follow-up, two concurrent submissions on each path,
+structural-preflight rejection, admission errors and stream cancellation.
+Cancellation emitted no post-acknowledgement deltas, the activity lease drained,
+and subsequent chat succeeded; this does not prove native quiescence. With CUDA
+visibility restricted to physical GPU 1, replacing the CUDA variant with the CPU
+variant left only that CPU build resident and gateway chat remained healthy.
+The loader did not report active-provider identity. The combined tool/switch
+probe checks the post-switch variant when waiting for its final activity drain.
+Separate
+real Llama 3.2 3B copy/restart and link/restart runs rediscovered the registration
+and answered over IPC and buffered/streaming gateway chat. All source hashes
+were unchanged, and each isolated sidecar shut down without forced cleanup.
+The source already contained inference metadata. These are repository-runtime
+checks, not installed-app, updater, rollback, or SDK-downgrade qualification.
+
+The freshly built unsigned 0.11.0 Windows MSI was also administratively
+extracted, without changing the existing installation. Its own Node, sidecar
+and SDK passed the Qwen CUDA chat/tool/cancellation/concurrency/admission matrix
+and CUDA-to-CPU switch, plus a real Llama copy/restart run. Runtime source bytes
+matched the checkout, source model hashes were preserved, and shutdown required
+no force. This qualifies the extracted payload, not installation, signing,
+updater behavior, or rollback.
+
+**Implementation sequence:** The existing model paths move onto exact 2.5.0,
 including the Windows x64 CUDA runtime directory and registering CUDA before
 TensorRT. The 2.4.0 JavaScript catalog does not expose a minimum SDK version,
 so Flint does not add a second download filter. Task `coding` stays text-only
 chat, and the shared-host opt-in stays off unless the user turns it on.
-Ranking, typed decisions, and the deprecated OpenAI client constructors stay
-out. Llama CPU copy/link chat is qualified. Whisper URI transcription and the
+The deprecated OpenAI client constructors stay out. Ranking and typed
+decisions are experimental and not a release gate. Llama CPU copy/link chat is qualified. Whisper URI transcription and the
 expected Parakeet pre-load refusal are probed on 2.4.0; normal all-provider GPU
 startup, broader lifecycle, and installed-app checks remain open.
 
-**Scope:** Qualify every existing Flint model operation on 2.4.1: discovery,
+**Scope:** Qualify every existing Flint model operation on 2.5.0: discovery,
 download, import/link, load/unload/delete, Playground chat/vision/tools,
 embeddings, speech, gateway clients, Arena/Benchmark, cancellation, recovery, and
 packaging. SDK custom-tool payloads are a transport feature, not permission to
@@ -67,7 +103,7 @@ external-model proof. Renaming a catalog model does not satisfy this gate.
 The input package must already be ONNX GenAI; the model's original training or
 checkpoint format is not the criterion. Converting non-ONNX weights, building
 new architecture/operator support, or adopting another runtime is out of scope
-and must not block SDK 2.4.1/BYOM shipping.
+and must not block SDK 2.5.0/BYOM shipping.
 
 [Qwen3.8-Flash-Next](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) is an example
 of a desirable model, not a named release requirement. Its published
@@ -126,11 +162,11 @@ recipe.
 
 | Order | Deliverable | Exit gate |
 |---|---|---|
-| 1 | SDK/native compatibility and startup | Exact 2.4.1 JS package and matching native assets, replacing any earlier payload; accelerator registration precedes the catalog snapshot/local-registration work; one manager per process; generation-owned readiness and About data; existing catalog operations still work. |
+| 1 | SDK/native compatibility and startup | Exact 2.5.0 JS package and matching native assets, replacing any earlier payload; accelerator registration precedes the catalog snapshot/local-registration work; one manager per process; generation-owned readiness and About data; existing catalog operations still work. |
 | 2 | Reliable local-model lifecycle | Durable, collision-safe registrations with explicit task/provider/device/context/capability metadata; copy/link/restart/recovery/unregister/delete matrix passes without modifying or deleting external assets. |
 | 3 | Real BYOM sessions | Control model and genuine external package produce meaningful non-streaming and streaming answers through Flint IPC, including a fresh launch and HTTP service off. |
 | 4 | BYOM OpenAI endpoint | The same registered models appear in gateway discovery and work by advertised name and alias, cold and resident, with streaming, tool results, usage, correct errors, admission, and activity accounting. Flint's gateway must handle local registrations without exposing the native listener's 404. |
-| 5 | SDK 2.1.0–2.4.1 feature adoption | Native cancellation, download cancellation, tool-call fixes, parameter/usage/output-limit handling, audio behavior, and the 2.2.0–2.3.1 gates in section 5 are exercised on real 2.4.1 models; unsupported features fail explicitly. Ranking and typed decisions stay out. |
+| 5 | SDK 2.1.0–2.5.0 feature adoption | Native cancellation, download cancellation, tool-call fixes, parameter/usage/output-limit handling, audio behavior, and the 2.2.0–2.3.1 gates in section 5 are exercised on real 2.5.0 models; unsupported features fail explicitly. |
 | 6 | Installed-app qualification and release | Full automated gates plus a fresh target-specific Windows package, installed-app BYOM dogfood, source-file preservation, and updater/rollback evidence pass for the same release candidate. |
 
 Steps 1-2 precede 3; 3 precedes 4; 5 builds on the same lifecycle and inference
@@ -141,7 +177,7 @@ do not combine a runtime replacement or storage-format change with this upgrade.
 
 **1. SDK/native and startup**
 
-- Audit the installed 2.4.1 declarations and actual calls, not just release
+- Audit the installed 2.5.0 declarations and actual calls, not just release
   notes: local `Catalog`, `MutableModelInfo`, session/request APIs, cancellation,
   download signals, catalog v2 metadata, and the minimum Foundry version used
   for model selection. Prefer session paths; test that normal 2.4.0 operations
@@ -245,9 +281,9 @@ do not combine a runtime replacement or storage-format change with this upgrade.
   and cap behavior in these runs, not native generation quiescence or
   post-restart eviction.
 
-**5. Native 2.1.0–2.4.1 feature completion**
+**5. Native 2.1.0–2.5.0 feature completion**
 
-Exercise the 2.1.0 contracts below on the 2.4.1 pin. Passing them on an
+Exercise the 2.1.0 contracts below on the 2.5.0 pin. Passing them on an
 earlier SDK does not close the gate. Then qualify the behavior that
 landed after 2.1.0:
 
@@ -271,10 +307,10 @@ landed after 2.1.0:
   a silent CPU fallback presented as CUDA. Register CUDA before TensorRT-RTX;
   2.3.0 fixed out-of-memory failures from the reverse order. Windows ARM64 uses
   CUDA 13 and does not need that extra `AddDllDirectory` step. It is not the
-  0.11.0 production target. Linux CUDA registration stays out of this release.
+  Windows x64 production target. Linux CUDA registration stays out of this release.
 - **2.2.1 tools and disconnect.** An invalid generic tool schema fails the
   request. Flint must not report that failure as a successful tool call.
-  Where Flint already sends a parallel-tool-call disable, 2.4.1 must honor
+  Where Flint already sends a parallel-tool-call disable, 2.5.0 must honor
   it. This does not widen Playground into a tool executor. Non-streaming
   gateway disconnect must reach native cancellation under the same honesty
   rule as streaming: caller completion is not native completion.
@@ -289,16 +325,34 @@ landed after 2.1.0:
   An isolated sidecar init and cache-inventory probe with a seeded
   `~/.foundry/cache/models` marker left it unchanged and reported no Flint
   entries; this does not establish cross-app model loading.
-- **2.4.1 pin.** Qualify the package against the 2.1.0 through 2.4.0 behavior
-  Flint already uses; ranking and typed-decision sessions stay out of this
-  release. The installed 2.4.1 package reports ONNX Runtime 1.31.0, ONNX
-  Runtime GenAI 0.19.0, and Windows AI Machine Learning 2.5.96. There is no
-  separate `foundry-local-core` NuGet version, so the native core pin is the
-  package version; verify the 2.4.1 native assets before release. Do not
-  assume the 2.1.0 runtime (ONNX Runtime 1.30.0, GenAI 0.17.1), the 2.3.1
-  runtime (GenAI 0.18.0, Windows ML 2.4.89), or an unverified CLI pairing.
+- **2.5.0 pin.** Qualify the package against the 2.1.0 through 2.4.1 behavior
+  Flint already uses. The installed 2.5.0 package reports ONNX Runtime 1.32.0,
+  ONNX Runtime GenAI 0.20.0, and Windows AI Machine Learning 2.5.96. There is
+  no separate `foundry-local-core` NuGet version, so the native core pin is the
+  package version. Flint's native payload check proves the ONNX Runtime build on
+  Windows (FileVersion) and macOS (Mach-O install-name version); it cannot prove
+  the GenAI build on macOS, whose dylibs stamp 0.0.0. Do not assume the 2.1.0
+  runtime (ONNX Runtime 1.30.0, GenAI 0.17.1), the 2.3.1 runtime (GenAI 0.18.0,
+  Windows ML 2.4.89), the 2.4.1 runtime (ONNX Runtime 1.31.0, GenAI 0.19.0), or
+  an unverified CLI pairing.
+- **2.5.0 sessions and catalogs.** Session task names are `ranking` and
+  `decision` (2.4.x spelled them `text-ranking` and `typed-decision`); the SDK
+  session constructors accept only the new names, so Flint classifies the old
+  names as non-chat and shows their Try it panel disabled with an SDK-version
+  reason. `RankingSession.rank`
+  and `DecisionSession.decide` take the same JSON as `POST /v1/rank` and
+  `POST /v1/systemone`. The live 2.5.0 catalog on macOS listed one `ranking`
+  model (`clm-v0.1-8b`) and two `decision` models (`kev-0.8b`, `kev-4b`).
+  `kev-0.8b` (CPU, 1.24 GB) answered through IPC `decide`, the gateway `/v1/systemone`
+  by alias and by variant id, cold and resident, and a decision request to
+  `/v1/rank` was refused by the runtime. No `ranking` model has run. How the
+  gateway handles these routes is recorded in
+  [PLATFORM_REVIEW.md](./PLATFORM_REVIEW.md#request-routing). `CatalogType.AzureRegistry`
+  and `getCatalog(type, { name, credential })` exist; Flint does not use them
+  (see the same document).
 
-The 2.1.0 contracts, re-run on 2.4.1:
+The 2.1.0 contracts to re-run on the 2.5.0 pin. The evidence recorded in these
+bullets is from 2.4.x unless a bullet says otherwise:
 
 - IPC ChatSession one-shot and streaming paths now forward the request-owned
   `AbortSignal`; streaming retains its activity lease through the terminal
@@ -394,7 +448,7 @@ native quiescence nor released memory.
 | Runtime coexistence | Catalog and external models together; model swap, concurrent requests, leases/pins/eviction, Arena/Benchmark exclusivity and recovery; gateway 200 before a run, 503 while Running, 200 after release. |
 | Packaged Windows | Fresh target-specific build; `npm run verify:bundle -- --target x86_64-pc-windows-msvc --require-build`, `npm run smoke:node`, `npm run smoke:runtime`; installed copy/link/load/chat/stream/tools/delete/relaunch without PATH Node; signed-installer and updater/rollback qualification per [RELEASE.md](./RELEASE.md). |
 
-**Current 2.4.1 qualification:** `npm run check`, `npm run build`,
+**Prior 2.4.1 qualification (evidence, not proof on 2.5.0):** `npm run check`, `npm run build`,
 `npm test` (3,252 passed, 3 skipped), `npm run test:coverage` (97.08% lines,
 88.94% branches), `npm run verify:ipc-contracts` (38 commands), Markdown-link
 verification, and both live-runner self-tests pass locally. An unsigned
@@ -904,7 +958,7 @@ additional tool-capable model families beyond Phi-4 Mini, Qwen2.5, and Qwen3,
 the 2.2.0–2.3.1 gates on the new pin, and installed-app qualification remain open.
 Flash-Next conversion or architecture enablement is not a release gate.
 
-Do not publish 0.11.0 until the qualification gates above pass. Keep completed
+Do not publish the SDK/BYOM release until the qualification gates above pass. Keep completed
 work in reviewed changesets; do not merge unrelated accumulated changesets as
 part of this release.
 
@@ -984,7 +1038,7 @@ Rubber-duck: this is not a security product. The boundary already exists; 1.0 re
 - Prune unused grants: opener plugin (renderer never imported it); `$RESOURCE` read scope (sidecar paths are native `trusted_runtime_paths`); redundant `core:tray:default` / `core:menu:default` (already in `core:default`). Keep `$RESOURCE` write deny. Comment each survivor.
 - Dedicated `src/lib/security-boundary.test.ts` that fails CI if opener/spawn/kill return, `$RESOURCE` reads return, shell execute is more than `node -v`, IPC allowlists drift, or BYOM `isInsideRoot` accepts a traversal.
 - Cache `runtime/foundry-native-cache` in CI/release. CI runs `npm run ci:deps` (extract packages, restore cache, `npm rebuild`) so the SDK `skipIfPresent` installer sees the cores. There is no root `preinstall` restore; that hook cannot run before the SDK installer.
-- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The 0.11.0 target pin is `2.4.1`, owned by the SDK/BYOM shipping plan above. Published 0.10.0 still carries the previous pin until that release.
+- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; the tree's `0.11.0` version is not yet a published release.
 
 ### Wave 2 — Native lifecycle and conversation integrity
 
@@ -1019,7 +1073,7 @@ completion or cancellation is established.
 
 - Diagnostics **Test local endpoint** checks envelope, chat round-trip, stream `[DONE]`, usage (blocked if absent), disconnect abort, and tool_calls (pass or explicit not-verified). Catalog `supportsToolCalling: false` skips the tools prompt.
 - Model details show **Flint-verified** from the last self-test in this session, distinct from catalog declarations.
-- Continue/Cline/OpenClaw: do not invent version pins. Continue stays `verified` with “version not pinned”; Cline remains Unverified; OpenClaw remains community until a recorded dogfood.
+- Continue/Cline/OpenClaw: do not invent version pins. Continue's card is Community-reported while its leading YAML recipe is unrun; the older JSON chat evidence remains in its notes. Cline remains Unverified; OpenClaw remains community until a recorded dogfood.
 
 ### Wave 6 — Operator docs and UX qualification
 
@@ -1112,7 +1166,7 @@ qualification. Extra audio-decoder work has no 1.0 gate.
 - **UX gate:** The checklist in Wave 6 holds on a packaged Windows build.
 - **Docs gate:** Operator runbook exists and is indexed; USER_GUIDE sidecar troubleshooting matches bundled Node.
 - **Updater UX gate:** In-app updater displays download progress, notifies when an update is ready, prompts to restart, and supports deferral.
-- **Ship gate (0.11.0):** SDK/BYOM qualification and the release-preparation
+- **Ship gate (SDK/BYOM release):** SDK/BYOM qualification and the release-preparation
   gates above are recorded; version/changelog/artifacts/updater metadata agree;
   publish as a full stable release only after review.
 - **Ship gate (1.0.0):** Signed Windows clean-machine dogfood and stable-channel

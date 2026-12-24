@@ -85,7 +85,7 @@ speech-to-text, audit logging, bind-address/network control.
 - Incremental Rust later when needed
 - Windows + macOS support via Tauri
 
-**Platform note:** On Windows prefer `foundry-local-sdk-winml` for optimal acceleration (NPU/GPU). macOS uses the standard `foundry-local-sdk`.
+**Platform note:** One package, `foundry-local-sdk`, serves every platform. SDK 2.x carries Windows ML acceleration (NPU/GPU) itself; the separate `foundry-local-sdk-winml` package stops at 1.2.4 and Flint does not use it.
 
 **Runtime integration:** Production model/service work goes through a **Node stdio sidecar** (`sidecar/foundry-sidecar.js`) rather than importing the SDK into the web bundle. See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
 
@@ -173,8 +173,8 @@ Azure connections and other future feature work are tracked in
 **Product packaging (current intent):**
 
 - Foundry Local **runtime is bundled** with Flint builds for a seamless first run (see in-app Help copy).
-- Release installers **bundle a Node 22 runtime** for the JS sidecar (Tauri `externalBin`); PATH Node remains a dev/fallback requirement, not an end-user one. See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
-- SDK package selection (winml vs standard) is handled at build/install time.
+- Release installers **bundle a Node 26 runtime** for the JS sidecar (Tauri `externalBin`); PATH Node remains a dev/fallback requirement, not an end-user one. See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
+- The SDK native payload is hydrated for the target platform at build/install time (`npm run ensure:foundry`).
 - First-run: accelerator detection + starter model recommendations when no persisted state exists.
 
 ## 10. Key Decisions
@@ -192,8 +192,8 @@ Azure connections and other future feature work are tracked in
   - **UI:** Help view documents this split.
 - **Vision** — supported when catalog + chat client accept image content; multi-image attach shipped in 0.3.
 - **Pinned SDK, not latest** — Foundry Local's REST API is preview and explicitly subject
-  to breaking change. The checked-in pin is SDK 2.4.1, including the 2.1.0 through
-  2.4.1 behavior Flint already uses, and does not follow newer npm releases.
+  to breaking change. The checked-in pin is SDK 2.5.0, including the 2.1.0 through
+  2.5.0 behavior Flint already uses, and does not follow newer npm releases.
   The in-process OpenAI clients (`createChatClient` and the audio/embedding equivalents)
   still exist but are deprecated and scheduled for removal at the end of 2026; the
   Session API migration is separate from this pin. A CLI or core update can silently

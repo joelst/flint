@@ -182,10 +182,51 @@ describe('review fixes wired into the page', () => {
     expect(wait.slice(timeoutReturn)).toContain('if (!settled) retrier?.resume()');
   });
 
+  it('copies the Playground thread as code from the live endpoint, model and settings', () => {
+    const copy = slice('async function copyRequestAsCode', 'async function copyTimestampedTranscript');
+    expect(copy).toContain('snippetThread(');
+    expect(copy).toContain('endpoint: state.endpoint || ""');
+    // The loaded build's id, not the alias: the router answers an alias only via loopback autoload.
+    expect(copy).toContain('snippetModelName(');
+    expect(copy).toContain('snippetModelName(selectedModelAlias, loadedPoolEntries)');
+    expect(copy).toMatch(/buildRequestSnippet\(snippetLanguage, \{[^}]*\r?\n\s+model,\r?\n/);
+    expect(copy).not.toContain('model: selectedModelAlias');
+    expect(copy).toContain('temperature,');
+    expect(copy).toContain('maxTokens,');
+    expect(copy).toContain('snippetUnavailableReason(');
+    // The request needs a model name, so an empty selection is refused rather than copied blank.
+    expect(copy.indexOf('if (!selectedModelAlias)')).toBeGreaterThan(copy.indexOf('snippetUnavailableReason('));
+    expect(copy.indexOf('if (!selectedModelAlias)')).toBeLessThan(copy.indexOf('buildRequestSnippet('));
+    expect(copy).toContain('snippetWithDisclaimer(snippetLanguage, buildRequestSnippet(');
+    expect(copy).toContain('snippetCopyNotice(label, thread, state.endpoint || "", { alias: selectedModelAlias, name: model })');
+    expect(page).toContain('onclick={copyRequestAsCode}');
+    // PowerShell is the default where bash is not, and the disabled control keeps its tooltip
+    // on the wrapper because WebView2 shows no title on a disabled button.
+    expect(page).toContain('detectPlatform() === "windows" ? "powershell" : "curl"');
+    expect(page).toContain('class="copy-as-code disabled-tip"');
+  });
+
+  it('keeps catalog builds that are not downloaded out of the endpoint self-test', () => {
+    // SDK 2.5.0 lists every catalog build; +page.svelte is not type-checked, so a dropped
+    // option would turn the self-test into ~90 failed probes with no compiler error.
+    const run = slice('endpointSelfTestReport = await runEndpointSelfTest({', 'lastFlintVerified = flintVerifiedFromReport');
+    expect(run).toContain('skipModel: buildKnownUncachedEndpointModelFilter(catalogModels)');
+  });
+
   it('classifies chat and accelerator targets with the shared predicates', () => {
     const chat = slice('function modelSupportsChat', 'function detectHostPlatform');
     expect(chat).toContain('endpointModelKind(m)');
     expect(chat).toContain('kind !== "speech" && kind !== "embed"');
+    expect(chat).toContain('kind !== "rank" && kind !== "decision"');
+    // +page.svelte is not type-checked: both callbacks must pass through the pool fence.
+    expect(page).toContain('selfTestActive: endpointSelfTestBusy');
+    const trial = slice('function runTryItPoolMutation', 'async function unloadModel(');
+    expect(trial).toContain('blocked: blockedByExclusivePoolRun');
+    expect(trial).toContain('begin: beginPoolMutation');
+    expect(trial).toContain('refresh: pollPoolStatus');
+    expect(page.includes('runTryItPoolMutation(() => rankCandidates(model, request, variantId))')).toBe(true);
+    expect(page.includes('runTryItPoolMutation(() => decide(model, request, variantId))')).toBe(true);
+    expect(page).toContain('cachedTryItVariantIds(detailModel)');
     const slot = slice('function resolveSlotTarget', 'function slotTargetLabel');
     expect(slot).toContain('publishedAccelerationKind(');
     expect(slot).not.toContain('openvino');

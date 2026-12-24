@@ -536,3 +536,55 @@ export function createSessionEmbeddingClient (embedModel, sdkModule) {
     },
   };
 }
+
+// One-shot session wrappers for the SDK 2.5.0 non-generative tasks. Each call builds a fresh
+// session, runs the request and disposes the session before returning, so the caller may end
+// its model lease as soon as the promise settles. A disposal failure never replaces the
+// request's own error. Returns null when this SDK build lacks the session class, so a caller
+// can say the runtime is too old rather than failing with a TypeError.
+function safeModelId (model) {
+  try {
+    return String(model?.id ?? 'unknown');
+  } catch {
+    return 'unknown';
+  }
+}
+
+function createOneShotJsonClient (model, sdkModule, { className, method, label }) {
+  const SessionClass = sdkModule?.[className];
+  if (typeof SessionClass !== 'function') return null;
+  return {
+    async [method] (request) {
+      let session;
+      let result;
+      let failure = null;
+      try {
+        session = new SessionClass(model);
+        result = await session[method](request);
+      } catch (err) {
+        // `model.id` is a native-backed getter that can itself throw; it must not replace the
+        // request's error or skip disposing the session.
+        failure = new Error(`${label} failed for model '${safeModelId(model)}': ${err?.message || err}`, { cause: err });
+      }
+      failure = disposeSession(session, failure);
+      if (failure) throw failure;
+      return result;
+    },
+  };
+}
+
+export function createSessionRankingClient (rankModel, sdkModule) {
+  return createOneShotJsonClient(rankModel, sdkModule, {
+    className: 'RankingSession',
+    method: 'rank',
+    label: 'Ranking',
+  });
+}
+
+export function createSessionDecisionClient (decisionModel, sdkModule) {
+  return createOneShotJsonClient(decisionModel, sdkModule, {
+    className: 'DecisionSession',
+    method: 'decide',
+    label: 'Decision',
+  });
+}

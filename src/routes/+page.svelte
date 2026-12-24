@@ -12,6 +12,8 @@
   import Icon from "$lib/Icon.svelte";
   import TranscriptViewToggle from "$lib/TranscriptViewToggle.svelte";
   import TranscriptSegmentTime from "$lib/TranscriptSegmentTime.svelte";
+  import NonGenerativeTryIt from "$lib/NonGenerativeTryIt.svelte";
+  import { cachedTryItVariantIds, runTryItWithPoolFence, tryItAvailability } from "$lib/non-generative-try-it";
   import { unsupportedFrequencyPenaltyMessage } from "../../sidecar/chat-parameter-policy.js";
   import type { Conversation } from "$lib/ConversationSidebar.svelte";
   import {
@@ -83,6 +85,8 @@
     type AcceleratorReadiness,
     type LogEntry,
     type CacheInventory,
+    rankCandidates,
+    decide,
   } from "$lib/sdk";
   import { evaluateStartupPreload, publishedAccelerationKind, publishedAccelerationLabels } from "$lib/accelerator-readiness";
   import { byomAddMessage, failureLogLine, failureNotice, summarizeFailure, type FailureNotice } from "$lib/status-message";
@@ -116,6 +120,18 @@
     getModelTags,
     type Persona,
   } from "$lib/personas";
+
+  import {
+    SNIPPET_LANGUAGES,
+    SNIPPET_REPLAY_LIMITATION,
+    buildRequestSnippet,
+    snippetCopyNotice,
+    snippetModelName,
+    snippetThread,
+    snippetUnavailableReason,
+    snippetWithDisclaimer,
+    type SnippetLanguage,
+  } from "$lib/request-snippets";
 
   import {
     integrations,
@@ -312,7 +328,7 @@
     type SelfTestReport,
   } from "$lib/endpoint-self-test";
   import { buildEndpointModelClassifier, endpointModelKind } from "$lib/endpoint-model-classification";
-  import { endpointLoadTarget } from "$lib/endpoint-load-target";
+  import { buildKnownUncachedEndpointModelFilter, endpointLoadTarget } from "$lib/endpoint-load-target";
   import { decodeWavPcmYielding, getWavDurationSeconds, yieldToMainThread } from "$lib/audio-pcm-decode";
   import { planSegmentationAsync } from "$lib/audio-segmentation";
   import {
@@ -619,6 +635,9 @@
         endpoint: state.endpoint || null,
         classifyModel,
         disconnectModelId: preferredResidentChatAlias(initialPool, classifyModel),
+        // SDK 2.5.0 lists every catalog build, downloaded or not; the gateway only loads
+        // downloaded ones, so probing the rest would report refusals as failures.
+        skipModel: buildKnownUncachedEndpointModelFilter(catalogModels),
         supportsToolCalling: (modelId: string) =>
           catalogModelForEndpointId(catalogModels, modelId)?.supportsToolCalling ?? null,
         prepareSpeechModel: async (modelId: string) => {
@@ -739,10 +758,11 @@
   // Model capability helpers (based on catalog task/capabilities/family/alias)
   function modelSupportsChat(m: any): boolean {
     if (!m) return false;
-    // Unknown stays available for chat. Speech and embed are the only exclusions, and they
-    // include variant ids and capability markers that an alias-only check misses.
+    // Unknown stays available for chat. Speech, embed, rank and decision are the only
+    // exclusions, and they include variant ids and capability markers that an alias-only
+    // check misses. Ranking and decision models are one-shot sessions, not chat models.
     const kind = endpointModelKind(m);
-    return kind !== "speech" && kind !== "embed";
+    return kind !== "speech" && kind !== "embed" && kind !== "rank" && kind !== "decision";
   }
 
   function detectHostPlatform(): "windows" | "macos" | "linux" | "unknown" {
@@ -6686,6 +6706,15 @@ updateStateFromSdk();
     return null;
   }
 
+  function runTryItPoolMutation<T>(operation: () => Promise<T>): Promise<T> {
+    return runTryItWithPoolFence({
+      blocked: blockedByExclusivePoolRun,
+      begin: beginPoolMutation,
+      run: operation,
+      refresh: pollPoolStatus,
+    });
+  }
+
   async function unloadModel(model: any) {
     const blocked = blockedByExclusivePoolRun();
     if (blocked) {
@@ -9120,6 +9149,44 @@ Output only the summary text, no preamble.`;
     );
   }
 
+  // The cURL snippet needs bash or zsh; PowerShell is the default where that is not available.
+  let snippetLanguage = $state<SnippetLanguage>(detectPlatform() === "windows" ? "powershell" : "curl");
+
+  async function copyRequestAsCode() {
+    const thread = snippetThread(systemPrompt, chatMessages);
+    const unavailable = snippetUnavailableReason(
+      thread,
+      chatMessages.some((m: any) => m.role === "user" && !m.isError)
+    );
+    if (unavailable) {
+      statusMessage = unavailable;
+      return;
+    }
+    if (!selectedModelAlias) {
+      statusMessage = "Pick a chat model first: the copied request needs a model name.";
+      return;
+    }
+    const { messages } = thread;
+    // A loaded build is named by its own id: the router answers an alias only through Flint's
+    // loopback autoload, so a caller elsewhere would otherwise get a 404.
+    const model = snippetModelName(selectedModelAlias, loadedPoolEntries);
+    const code = snippetWithDisclaimer(snippetLanguage, buildRequestSnippet(snippetLanguage, {
+      endpoint: state.endpoint || "",
+      model,
+      messages,
+      temperature,
+      topP,
+      maxTokens,
+    }));
+    try {
+      await navigator.clipboard.writeText(code);
+      const label = SNIPPET_LANGUAGES.find((l) => l.id === snippetLanguage)?.label ?? snippetLanguage;
+      statusMessage = snippetCopyNotice(label, thread, state.endpoint || "", { alias: selectedModelAlias, name: model });
+    } catch (e: any) {
+      statusMessage = `Failed to copy request: ${e?.message || e}`;
+    }
+  }
+
   async function copyTimestampedTranscript() {
     const text = buildTimestampedText(currentTranscriptExportState());
     if (!text) return;
@@ -9384,6 +9451,7 @@ Output only the summary text, no preamble.`;
           class="nav-item"
           class:active={currentView === "models"}
           onclick={() => (currentView = "models")}
+          aria-label="Models"
           title="Models"
         >
           <span class="nav-icon" aria-hidden="true">
@@ -9451,6 +9519,7 @@ Output only the summary text, no preamble.`;
           class="nav-item"
           class:active={currentView === "settings"}
           onclick={() => (currentView = "settings")}
+          aria-label="Settings"
           title="Settings"
         >
           <span class="nav-icon" aria-hidden="true">
@@ -10227,6 +10296,18 @@ Output only the summary text, no preamble.`;
                             <ul>
                               {#each byomReport.reasons as reason}<li>{reason}</li>{/each}
                             </ul>
+                            {#if byomReport.hints?.length}
+                              <strong>What you can do instead</strong>
+                              <ul>
+                                {#each byomReport.hints as hint}<li>{hint}</li>{/each}
+                              </ul>
+                              <p class="tiny">
+                                Step-by-step:
+                                <a href="https://github.com/joelst/flint/blob/main/docs/BYOM_RECIPES.md" target="_blank" rel="noopener noreferrer">BYOM recipes</a>
+                                &middot;
+                                <a href="https://github.com/microsoft/onnxruntime-genai/blob/main/src/python/py/models/README.md" target="_blank" rel="noopener noreferrer">model builder README</a>
+                              </p>
+                            {/if}
                           </div>
                         {:else}
                           <div class="byom-verdict good">
@@ -10417,6 +10498,8 @@ Output only the summary text, no preamble.`;
               {#if modelDetailsAlias}
                 {@const detailModel = state.models.find((m: any) => m.alias === modelDetailsAlias)}
                 {#if detailModel}
+                  {@const tryIt = tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy })}
+                  {@const tryItVariants = cachedTryItVariantIds(detailModel)}
                   <div
                     class="model-modal-overlay"
                     role="presentation"
@@ -10517,6 +10600,18 @@ Output only the summary text, no preamble.`;
                           <div class="small">
                             macOS note: Apple GPU acceleration depends on CoreML/Metal provider availability in your local runtime.
                           </div>
+                        {/if}
+                        {#if tryIt.kind}
+                          {#key detailModel.alias}
+                            <NonGenerativeTryIt
+                              kind={tryIt.kind}
+                              modelAlias={detailModel.alias}
+                              cachedVariantIds={tryItVariants}
+                              disabledReason={tryIt.disabledReason}
+                              onRank={(model, variantId, request) => runTryItPoolMutation(() => rankCandidates(model, request, variantId))}
+                              onDecide={(model, variantId, request) => runTryItPoolMutation(() => decide(model, request, variantId))}
+                            />
+                          {/key}
                         {/if}
                       </div>
                       <div class="modal-footer">
@@ -10673,6 +10768,25 @@ Output only the summary text, no preamble.`;
                       </button>
                     </span>
                   {/if}
+                  <span
+                    class="copy-as-code disabled-tip"
+                    title={chatMessages.some((m: any) => m.role === "user")
+                      ? `Copy the visible conversation as a runnable request against Flint's OpenAI-compatible endpoint. ${SNIPPET_REPLAY_LIMITATION}`
+                      : "Send a message first."}
+                  >
+                    <select
+                      aria-label="Request language"
+                      bind:value={snippetLanguage}
+                    >
+                      {#each SNIPPET_LANGUAGES as lang}<option value={lang.id}>{lang.label}</option>{/each}
+                    </select>
+                    <button
+                      type="button"
+                      class="compact-btn"
+                      disabled={!chatMessages.some((m: any) => m.role === "user")}
+                      onclick={copyRequestAsCode}
+                    >Copy as code</button>
+                  </span>
                   <button
                     onclick={() => (currentView = "models")}
                     class="secondary small"
@@ -12297,7 +12411,7 @@ Output only the summary text, no preamble.`;
             <ol class="help-steps">
               <li>
                 <strong>Local runtime</strong> — release builds prefer a
-                <strong>bundled Node 22</strong> binary for the JS sidecar; PATH Node is a
+                <strong>bundled Node 26</strong> binary for the JS sidecar; PATH Node is a
                 fallback. If startup fails, install LTS from
                 <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a>,
                 or reinstall Flint, then restart.
@@ -15080,6 +15194,16 @@ Output only the summary text, no preamble.`;
     align-items: center;
     gap: 8px;
     flex-wrap: wrap;
+  }
+
+  .copy-as-code {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .copy-as-code select {
+    max-width: 150px;
   }
 
   .chat-web-search {
