@@ -196,6 +196,7 @@ export default defineConfig(() => ({
         'scripts/release-metadata.cjs',
         'scripts/verify-ipc-contracts.cjs',
         'scripts/verify-markdown-links.cjs',
+        'scripts/smoke-env.cjs',
         'scripts/stage-koffi-native.cjs',
         'sidecar/non-generative-requests.js',
         'src/lib/non-generative-try-it.ts',

@@ -126,6 +126,7 @@ Facts only — no history. Record what is true now; `git log` and `CHANGELOG.md`
 
 ## Packaging / release
 - Release builds run `tauri build --target <triple>` → output is `src-tauri/target/<triple>/release`, not `target/release`. Pass `npm run verify:bundle -- --target <triple>`; add `--require-build` to fail on a missing output tree instead of skipping.
+- `smoke:runtime` launches the app with every PATH directory that holds a `node` executable removed (`scripts/smoke-env.cjs`). The runtime falls back from the bundled Node to PATH, so with a host Node left on PATH the smoke passes even when the packaged Node is missing.
 - `scripts/foundry-native-payload.cjs` proves the ONNX Runtime build: Windows by FileVersion, macOS by the Mach-O install-name version (1.32.0 for SDK 2.5.0). It cannot prove ORT-GenAI on macOS (dylibs stamp 0.0.0). The SDK installer skips a file that already exists, so a mismatched file is deleted before it runs.
 - CI and release both run `verify:bundle` and `smoke:node`. Keep them passing — packaging bugs are invisible to unit tests.
 - Updater endpoint is `releases/latest/download/latest.json`. Never use a `{{current_version}}` URL (it resolves to the version already installed). Drafts and pre-releases are invisible to `releases/latest`.
