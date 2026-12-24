@@ -309,6 +309,26 @@ describe('non-generative SDK calls', () => {
     harness.emitStdout({ id, result: {} });
     await expect(ranking).resolves.toEqual({});
   });
+
+  it('forwards the selected cached variant with a decision request', async () => {
+    const sdk = await loadSdk();
+    await completeInitialization(sdk);
+
+    const decision = sdk.decide(
+      'decision-model',
+      { questions: { q: { type: 'noul' } } },
+      'decision-model-cpu:1',
+    );
+    const id = await waitForWrite('decide');
+    const frame = JSON.parse(harness.writes.find((line) => JSON.parse(line).id === id)!);
+
+    expect(frame.model).toBe('decision-model');
+    expect(frame.variantId).toBe('decision-model-cpu:1');
+    expect(frame.questions).toEqual({ q: { type: 'noul' } });
+
+    harness.emitStdout({ id, result: {} });
+    await expect(decision).resolves.toEqual({});
+  });
 });
 
 describe('sidecar stderr classification', () => {
@@ -1471,6 +1491,62 @@ describe('one answer per request', () => {
     expect(sdkSnapshot(sdk)).toMatchObject({
       chatLaneModel: 'audio-model',
       audioLaneModel: undefined,
+    });
+  });
+
+  it('does not let an earlier pool poll overwrite newer resident telemetry', async () => {
+    const sdk = await loadSdk();
+    await completeInitialization(sdk);
+    sdk.sdkState.set({
+      ...sdkSnapshot(sdk),
+      models: [{ alias: 'trial', isCached: true, isLoaded: false }],
+      pool: [],
+    });
+
+    const earlierPoll = sdk.pollPoolStatus();
+    const earlierId = await waitForWrite('poolStatus', 1);
+    const laterPoll = sdk.pollPoolStatus();
+    const laterId = await waitForWrite('poolStatus', 2);
+    const resident = [{ alias: 'trial', variantId: 'trial-cpu:1', isLoaded: true }];
+    harness.emitStdout({ id: laterId, result: { models: resident } });
+    await laterPoll;
+    harness.emitStdout({ id: earlierId, result: { models: [] } });
+    await earlierPoll;
+
+    expect(sdkSnapshot(sdk)).toMatchObject({
+      pool: resident,
+      models: [{ alias: 'trial', isLoaded: true }],
+      loadedModels: [{ alias: 'trial', isLoaded: true }],
+      chatLaneModel: 'trial',
+    });
+  });
+
+  it('does not let an older refresh pool response overwrite newer polling', async () => {
+    const sdk = await loadSdk();
+    await completeInitialization(sdk);
+    const earlierRefresh = sdk.refreshModels();
+    const listId = await waitForWrite('listModels', 1);
+    harness.emitStdout({ id: listId, result: [{ alias: 'trial', cached: true }] });
+    const statusId = await waitForWrite('getStatus', 2);
+    harness.emitStdout({
+      id: statusId,
+      result: { serviceRunning: false, endpoint: null, pool: [{ alias: 'trial', variantId: 'trial-cpu:1' }] },
+    });
+    const earlierId = await waitForWrite('poolStatus', 1);
+
+    const laterPoll = sdk.pollPoolStatus();
+    const laterId = await waitForWrite('poolStatus', 2);
+    const resident = [{ alias: 'trial', variantId: 'trial-cpu:1', isLoaded: true }];
+    harness.emitStdout({ id: laterId, result: { models: resident } });
+    await laterPoll;
+    harness.emitStdout({ id: earlierId, result: { models: [] } });
+    await earlierRefresh;
+
+    expect(sdkSnapshot(sdk)).toMatchObject({
+      pool: resident,
+      models: [{ alias: 'trial', isLoaded: true }],
+      loadedModels: [{ alias: 'trial', isLoaded: true }],
+      chatLaneModel: 'trial',
     });
   });
 

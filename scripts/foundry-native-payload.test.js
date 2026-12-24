@@ -271,6 +271,10 @@ describe('Foundry native payload manifest', () => {
     tooLarge.writeUInt32LE(tooLarge.readUInt32LE(20) + 8, 20);
     expect(readMachOCurrentVersion(tooLarge)).toBeNull();
 
+    const tooLargeWithinFile = machODylib('1.32.0', 1_000_000);
+    tooLargeWithinFile.writeUInt32LE(tooLargeWithinFile.readUInt32LE(20) + 8, 20);
+    expect(readMachOCurrentVersion(tooLargeWithinFile)).toBeNull();
+
     expect(readMachOCurrentVersion(machODylib('1.32.0'))).toBe('1.32.0');
   });
 

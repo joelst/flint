@@ -6135,6 +6135,23 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
     expect(events()).toContain('decision-session-disposed');
   }, 30000);
 
+  it('loads the explicitly selected cached variant for a decision session', async () => {
+    await startSidecar('sessions');
+    const decided = reply(2);
+    send({
+      id: 2,
+      cmd: 'decide',
+      model: 'fake-decision',
+      variantId: 'fake-decision-variant:1',
+      questions: { q: { type: 'noul' } },
+      temperature: 1,
+    });
+    const res = await decided;
+    expect(res.ok).toBe(true);
+    expect(events()).toContain('variant-selected:fake-decision-variant:1');
+    expect(events()).toContain('decision-session-disposed');
+  }, 30000);
+
   it('surfaces a native ranking failure without leaving the session open', async () => {
     await startSidecar('rank-error');
     const ranked = reply(2);

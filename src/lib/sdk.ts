@@ -1697,6 +1697,9 @@ async function performInitializeSDK(config: Partial<any>): Promise<boolean> {
   }
 }
 
+let nextPoolStatusRequestId = 0;
+let lastPublishedPoolStatusRequestId = 0;
+
 export async function refreshModels(
   onProgress?: (epName: string, percent: number) => void,
   onStall?: () => void,
@@ -1762,14 +1765,10 @@ export async function refreshModels(
 
     // Refresh pool detail + memory stats
     try {
+      const requestId = ++nextPoolStatusRequestId;
       const ps = await send('poolStatus');
       if (ps.result) {
-        const pool = ps.result.models ?? [];
-        sdkState.update((state) => ({
-          ...state,
-          ...projectPool(retainKnownResidency(pool, state.pool), state.models),
-          poolStats: mapPoolStats(ps.result),
-        }));
+        publishPoolStatus(ps.result, requestId);
       }
     } catch (e) {
       console.warn('[sdk] poolStatus refresh failed', e);
@@ -2160,15 +2159,22 @@ export async function shutdownWsl(): Promise<void> {
 }
 
 export async function pollPoolStatus(): Promise<void> {
+  const requestId = ++nextPoolStatusRequestId;
   const ps = await send('poolStatus');
   if (ps?.result) {
-    const pool = ps.result.models ?? [];
-    sdkState.update((state) => ({
-      ...state,
-      ...projectPool(retainKnownResidency(pool, state.pool), state.models),
-      poolStats: mapPoolStats(ps.result),
-    }));
+    publishPoolStatus(ps.result, requestId);
   }
+}
+
+function publishPoolStatus(result: any, requestId: number) {
+  if (requestId < lastPublishedPoolStatusRequestId) return;
+  lastPublishedPoolStatusRequestId = requestId;
+  const pool = result.models ?? [];
+  sdkState.update((state) => ({
+    ...state,
+    ...projectPool(retainKnownResidency(pool, state.pool), state.models),
+    poolStats: mapPoolStats(result),
+  }));
 }
 
 // Keep evicted entries in the monitor, but not in loaded flags or lane selection.
