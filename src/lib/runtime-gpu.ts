@@ -211,3 +211,52 @@ export function cudaVisibleAccelerators<T extends GpuLike>(
     return visible.has(a.deviceId.toLowerCase());
   });
 }
+
+interface GpuMemoryLike extends GpuLike {
+  totalMb: number | null;
+  usedMb: number | null;
+  freeMb: number | null;
+}
+
+export interface GpuVramSummary extends VramView {
+  usedMb: number;
+  names: string[];
+}
+
+/**
+ * VRAM totals across the GPUs a load can use. `cudaOnly` applies the selector the running child
+ * was spawned with; other providers keep the unrestricted inventory. A GPU that reports no free
+ * figure but both total and used still counts as known, with free derived from the two.
+ */
+export function summarizeGpuVram(
+  accelerators: ReadonlyArray<GpuMemoryLike> | undefined,
+  cudaOnly: boolean,
+  appliedSelector: string,
+): GpuVramSummary {
+  const all = accelerators ?? [];
+  const gpus = (cudaOnly ? cudaVisibleAccelerators(all, appliedSelector) : all).filter(
+    (a) => a.kind === 'gpu',
+  );
+  let totalMb = 0;
+  let freeMb = 0;
+  let usedMb = 0;
+  let maxFreeMb = 0;
+  let telemetryKnown = false;
+  const names: string[] = [];
+  for (const g of gpus) {
+    names.push(g.name);
+    if (g.totalMb != null) totalMb += g.totalMb;
+    if (g.freeMb != null) {
+      telemetryKnown = true;
+      freeMb += g.freeMb;
+      maxFreeMb = Math.max(maxFreeMb, g.freeMb);
+    } else if (g.totalMb != null && g.usedMb != null) {
+      telemetryKnown = true;
+      const free = Math.max(0, g.totalMb - g.usedMb);
+      freeMb += free;
+      maxFreeMb = Math.max(maxFreeMb, free);
+    }
+    if (g.usedMb != null) usedMb += g.usedMb;
+  }
+  return { totalMb, freeMb, usedMb, count: gpus.length, maxFreeMb, names, telemetryKnown };
+}
