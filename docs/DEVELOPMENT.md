@@ -26,7 +26,7 @@ End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node
 |---|---|
 | Stage script | `npm run ensure:node` → `scripts/ensure-bundled-node.cjs` |
 | Binary (gitignored) | `src-tauri/binaries/node-<target-triple>[.exe]` |
-| Version pin | `NODE_BUNDLE_VERSION` (default `22.23.5`) or `src-tauri/binaries/node.VERSION` after stage |
+| Version pin | `NODE_BUNDLE_VERSION` (default `26.15.1`) or `src-tauri/binaries/node.VERSION` after stage |
 | App selection | Prefer bundled → fall back to PATH `node` (dev) |
 | Override (build-time) | `VITE_FLINT_NODE_RUNTIME=auto\|bundled\|path` |
 
@@ -67,7 +67,7 @@ Supported Foundry core layouts today: `win32-x64`, `win32-arm64`, `linux-x64`, `
 | `npm run ensure:foundry` | Ensure Foundry cores for host or build target |
 | `npm run ensure:node` | Download/stage bundled Node for Tauri externalBin |
 | `npm run stage:koffi` | Stage native koffi packages required by Tauri resources and Windows x64 CUDA setup |
-| `npm run smoke:node` | Prove staged Node 22 + foundry-local-sdk native load |
+| `npm run smoke:node` | Prove staged Node 26 + foundry-local-sdk native load |
 | `npm run tauri dev` | Dev app (hot reload + sidecar) |
 | `npm run check` | Svelte/TS check |
 | `npm run check:watch` | Watch mode type check |

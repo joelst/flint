@@ -55,7 +55,7 @@ Use the CLI when you want a terminal-first workflow. Use Flint when you want the
 
 Chat supports streaming, conversations, personas, system prompts, one attached image on a vision model, host-aware context, URL chips, and an opt-in header Web search. Audio supports mic and file transcription.
 
-No system Node install is required: release builds bundle their own Node 22 runtime for the Foundry sidecar.
+No system Node install is required: release builds bundle their own Node 26 runtime for the Foundry sidecar.
 
 ---
 
@@ -63,7 +63,7 @@ No system Node install is required: release builds bundle their own Node 22 runt
 
 Pre-1.0: expect breaking changes. The published stable release is **[0.9.2](https://github.com/joelst/flint/releases/tag/v0.9.2)**. **0.9.0** was the first stable channel release (0.8.0 was skipped), after the 0.7.0 evaluation prerelease. **0.10.0** is the next release from this tree and is not published yet. [Installers and release notes](https://github.com/joelst/flint/releases).
 
-- Windows installers carry a **public-trust Authenticode signature** issued through Azure Trusted Signing, so they validate against the Microsoft-managed root on any machine — no certificate to install and no "unknown publisher" prompt. Bundles ship the Foundry native cores and a pinned Node 22 runtime, verified in CI.
+- Windows installers carry a **public-trust Authenticode signature** issued through Azure Trusted Signing, so they validate against the Microsoft-managed root on any machine — no certificate to install and no "unknown publisher" prompt. Bundles ship the Foundry native cores and a pinned Node 26 runtime, verified in CI.
 - macOS builds are **unsigned** (no Apple Developer account) — install with the one-liner below, not the DMG, or Gatekeeper will call the app "damaged".
 - The in-app updater is configured and its artifacts (`latest.json`, `.sig`) ship with every stable release. From **About**, an available update can be installed with visible download progress, then **Restart to update** or **Later**. Prereleases (like 0.7.0) are never offered through this channel — GitHub's `releases/latest` pointer skips them by design, so that build had to be installed manually.
 
@@ -151,7 +151,7 @@ Regenerate either platform with `node scripts/capture-screenshots.mjs` — see
 | Requirement | Notes |
 |---|---|
 | **Windows** (primary) or **macOS 14+ Apple silicon** | Intel Mac not supported until Foundry publishes `darwin-x64` native cores. macOS 14 is the floor because the bundled `libonnxruntime.dylib` is built with `minos 14.0`. |
-| **Node runtime (sidecar)** | **Release builds ship a bundled Node 22 binary** (Tauri externalBin) for the JS sidecar — PATH Node is not required when packaging is complete. Dev/fallback: Node 22+ on PATH. About shows `bundled` vs `PATH`. |
+| **Node runtime (sidecar)** | **Release builds ship a bundled Node 26 binary** (Tauri externalBin) for the JS sidecar — PATH Node is not required when packaging is complete. Dev/fallback: Node 22+ on PATH. About shows `bundled` vs `PATH`. |
 | Foundry runtime | **Bundled** — you do not need a separate Foundry CLI for normal use |
 
 ### Developers (building from source)

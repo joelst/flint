@@ -8,7 +8,7 @@
  *   $RESOURCE/foundry-local-sdk/...
  *
  * Node runtime (Spike A):
- *   Prefer Tauri externalBin sidecar `binaries/node` (bundled Node 22).
+ *   Prefer Tauri externalBin sidecar `binaries/node` (bundled Node 26).
  *   Fall back to PATH `node` for dev machines without `npm run ensure:node`.
  */
 

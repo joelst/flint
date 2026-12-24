@@ -33,7 +33,7 @@ call that blocks Node's event loop.
 
 ## Packaged vs PATH Node
 
-About shows Node as `bundled` or `PATH`. Release installers include Node 22. PATH Node is a development fallback. If About says Node is missing, the install is incomplete — reinstall from GitHub Releases, do not install Node as a user requirement.
+About shows Node as `bundled` or `PATH`. Release installers include Node 26. PATH Node is a development fallback. If About says Node is missing, the install is incomplete — reinstall from GitHub Releases, do not install Node as a user requirement.
 
 ## Offline and first run
 

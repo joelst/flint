@@ -173,7 +173,7 @@ Azure connections and other future feature work are tracked in
 **Product packaging (current intent):**
 
 - Foundry Local **runtime is bundled** with Flint builds for a seamless first run (see in-app Help copy).
-- Release installers **bundle a Node 22 runtime** for the JS sidecar (Tauri `externalBin`); PATH Node remains a dev/fallback requirement, not an end-user one. See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
+- Release installers **bundle a Node 26 runtime** for the JS sidecar (Tauri `externalBin`); PATH Node remains a dev/fallback requirement, not an end-user one. See [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md).
 - The SDK native payload is hydrated for the target platform at build/install time (`npm run ensure:foundry`).
 - First-run: accelerator detection + starter model recommendations when no persisted state exists.
 

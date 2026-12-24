@@ -67,7 +67,7 @@ No audit result is recorded here: `npm audit` could not reach its advisory endpo
 | `esrap` | No override. The earlier pin sat below the `^2.4.2` Svelte declares. |
 | `source-map-js` | Override `^1.2.2` kept: GHSA-68fv-2mgg-jv7q affects versions below 1.2.2, and the lockfile resolves 1.2.4. |
 | `adm-zip` override | Kept. It raises the `^0.6.0` the SDK declares to `^0.6.1` (the lockfile resolves 0.6.1); drop it once the SDK's own range is at least that. |
-| `@types/node` | `^22`, matching the bundled Node 22. |
+| `@types/node` | `^22`, matching the Node 22 minimum supported for development and PATH fallback. |
 | `koffi` | Kept. `AddDllDirectory` must run inside the Node child for the CUDA DLL chain; a Rust parent cannot do it for the child. |
 | `marked` + allowlist sanitizer + CSP | Kept. |
 | `foundry-local-sdk-winml` | Not used. It stops at 1.2.4; the 2.x SDK carries Windows ML. |

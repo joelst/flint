@@ -9,7 +9,7 @@ Short path from install to chat and external tools. For **why** Flint exists, se
 - **Windows** (primary) or **macOS on Apple silicon**  
   Intel Mac is not supported until Foundry publishes `darwin-x64` native cores.
   *macOS Installation note:* Unsigned macOS builds may prompt macOS Gatekeeper to report *"Flint is damaged and can't be opened."* To install without quarantine or fix an existing drag-and-drop install, see [macOS Gatekeeper Installation](#macos-gatekeeper-installation-unsigned-builds).
-- **Node for the JS sidecar:** release builds ship a **bundled Node 22** binary; PATH Node is only a fallback (dev or incomplete install).  
+- **Node for the JS sidecar:** release builds ship a **bundled Node 26** binary; PATH Node is only a fallback (dev or incomplete install).
 - Foundry Local **runtime is bundled** — you do not need a separate Foundry CLI for normal use.
 
 Flint prefers the packaged Node on launch (About shows `bundled` vs `PATH`) and shows guidance if neither works.
@@ -266,7 +266,7 @@ Press **`?`** in the app for the full list (views, new chat, send, push-to-talk,
 | Symptom | What to try |
 |---|---|
 | macOS: "Flint is damaged and can't be opened" | Unsigned macOS build quarantine. Run `xattr -cr /Applications/Flint.app` in Terminal or use the install script. |
-| Could not start Foundry / sidecar | Release builds ship a bundled Node 22 (About shows `bundled`). Restart Flint. PATH Node is only a fallback for `tauri dev` or an incomplete install. |
+| Could not start Foundry / sidecar | Release builds ship a bundled Node 26 (About shows `bundled`). Restart Flint. PATH Node is only a fallback for `tauri dev` or an incomplete install. |
 | No models | **Models** → download a starter; wait for catalog. |
 | Chat disabled | Load a **chat** model (not STT-only); check Help → Troubleshooting. |
 | Integrations “not started” | **Diagnostics → Start service**. |

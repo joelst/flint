@@ -12396,7 +12396,7 @@ Output only the summary text, no preamble.`;
             <ol class="help-steps">
               <li>
                 <strong>Local runtime</strong> — release builds prefer a
-                <strong>bundled Node 22</strong> binary for the JS sidecar; PATH Node is a
+                <strong>bundled Node 26</strong> binary for the JS sidecar; PATH Node is a
                 fallback. If startup fails, install LTS from
                 <a href="https://nodejs.org" target="_blank" rel="noopener noreferrer">nodejs.org</a>,
                 or reinstall Flint, then restart.
