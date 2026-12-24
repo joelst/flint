@@ -1,0 +1,475 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// verify-release-assets.cjs loads release-assets.cjs with the native require; loading both the
+// same way keeps a single module instance, which coverage needs to attribute lines correctly.
+const require = createRequire(import.meta.url);
+const {
+  checkAssetInventory,
+  checkReleaseRecord,
+  checkUpdaterManifest,
+  compareVersions,
+  expectedAssets,
+  formatKeyId,
+  parsePublicKey,
+  parseSignature,
+  trustedCommentFields,
+  verifySignedFile,
+} = require('./release-assets.cjs');
+const { CANONICAL_UPDATER_ENDPOINT } = require('./release-metadata.cjs');
+const { parseArguments, verifyRelease } = require('./verify-release-assets.cjs');
+
+const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'release-v0.10.0');
+const readFixture = (name) => fs.readFileSync(path.join(fixtureDirectory, name), 'utf8');
+const wrap = (text) => Buffer.from(text).toString('base64');
+const cleanup = [];
+
+afterEach(() => {
+  while (cleanup.length) fs.rmSync(cleanup.pop(), { recursive: true, force: true });
+});
+
+function temporaryDirectory() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-release-assets-'));
+  cleanup.push(directory);
+  return directory;
+}
+
+// Produces minisign files in the same layout Tauri's signer writes.
+function createSigner() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+  const raw = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32);
+  const keyId = crypto.randomBytes(8);
+  return {
+    pubkey: wrap(`untrusted comment: minisign public key: ${formatKeyId(keyId)}\n${Buffer.concat([Buffer.from('Ed'), keyId, raw]).toString('base64')}\n`),
+    sign(bytes, comment, { prehashed = true } = {}) {
+      const message = prehashed ? crypto.createHash('blake2b512').update(bytes).digest() : bytes;
+      const signature = crypto.sign(null, message, privateKey);
+      const global = crypto.sign(null, Buffer.concat([signature, Buffer.from(comment)]), privateKey);
+      const body = Buffer.concat([Buffer.from(prehashed ? 'ED' : 'Ed'), keyId, signature]).toString('base64');
+      return wrap(`untrusted comment: signature from tauri secret key\n${body}\ntrusted comment: ${comment}\n${global.toString('base64')}\n`);
+    },
+  };
+}
+
+describe('minisign signature verification', () => {
+  const bytes = Buffer.from('installer bytes');
+  const write = (content) => {
+    const file = path.join(temporaryDirectory(), 'asset.bin');
+    fs.writeFileSync(file, content);
+    return file;
+  };
+
+  it('accepts a prehashed signature and rejects a file changed by one byte', () => {
+    const signer = createSigner();
+    const publicKey = parsePublicKey(signer.pubkey);
+    const signature = parseSignature(signer.sign(bytes, 'timestamp:1\tfile:asset.bin\tversion:1.0.0'));
+    expect(signature.algorithm).toBe('ED');
+    expect(verifySignedFile(publicKey, signature, write(bytes))).toEqual([]);
+    expect(verifySignedFile(publicKey, signature, write(Buffer.from('installer byteS')))).toEqual([
+      'the file does not match its signature',
+    ]);
+  });
+
+  it('accepts a plain signature over the file bytes', () => {
+    const signer = createSigner();
+    const signature = parseSignature(signer.sign(bytes, 'file:asset.bin', { prehashed: false }));
+    expect(signature.algorithm).toBe('Ed');
+    expect(verifySignedFile(parsePublicKey(signer.pubkey), signature, write(bytes))).toEqual([]);
+    expect(verifySignedFile(parsePublicKey(signer.pubkey), signature, write(Buffer.from('other')))).toHaveLength(1);
+  });
+
+  it('rejects a signature made by another key', () => {
+    const signature = parseSignature(createSigner().sign(bytes, 'file:asset.bin'));
+    const [problem] = verifySignedFile(parsePublicKey(createSigner().pubkey), signature, write(bytes));
+    expect(problem).toMatch(/^signed with key [0-9A-F]{16}, not the updater key [0-9A-F]{16}$/);
+  });
+
+  it('rejects an edited trusted comment', () => {
+    const signer = createSigner();
+    const original = signer.sign(bytes, 'file:asset.bin\tversion:1.0.0');
+    const edited = wrap(Buffer.from(original, 'base64').toString().replace('version:1.0.0', 'version:9.9.9'));
+    expect(verifySignedFile(parsePublicKey(signer.pubkey), parseSignature(edited), write(bytes))).toEqual([
+      'the trusted comment does not match its signature',
+    ]);
+  });
+
+  it('refuses files that are not minisign keys or signatures', () => {
+    expect(() => parseSignature('')).toThrow('signature is empty');
+    expect(() => parseSignature(wrap('hello'))).toThrow('signature is not a minisign file');
+    expect(() => parseSignature(wrap('untrusted comment: x\nAAAA\n'))).toThrow('not a minisign Ed25519 signature');
+    const signer = createSigner();
+    const noComment = Buffer.from(signer.sign(bytes, 'c'), 'base64').toString().split('\n').slice(0, 2).join('\n');
+    expect(() => parseSignature(wrap(noComment))).toThrow('signature has no trusted comment');
+    const noGlobal = Buffer.from(signer.sign(bytes, 'c'), 'base64').toString().split('\n').slice(0, 3).join('\n');
+    expect(() => parseSignature(wrap(noGlobal))).toThrow('signature has no global signature');
+    expect(() => parsePublicKey(wrap('untrusted comment: x\nAAAA\n'))).toThrow('not an Ed25519 minisign key');
+    expect(() => parsePublicKey(wrap('untrusted comment: x'))).toThrow('not an Ed25519 minisign key');
+    expect(() => parseSignature(wrap('untrusted comment: x'))).toThrow('not a minisign Ed25519 signature');
+  });
+
+  it('reads the signed fields from a trusted comment', () => {
+    expect(trustedCommentFields('timestamp:17\tfile:a.msi\tversion:1.0.0-1\tbroken')).toEqual({
+      timestamp: '17', file: 'a.msi', version: '1.0.0-1',
+    });
+  });
+});
+
+describe('the published v0.10.0 release', () => {
+  const tauriConfig = JSON.parse(fs.readFileSync(path.join(fixtureDirectory, '..', '..', '..', 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  const updaterAssets = expectedAssets('0.10.0').updater;
+  const signatureTexts = Object.fromEntries(updaterAssets.map((name) => [name, readFixture(`${name}.sig`)]));
+  const context = { repo: 'joelst/flint', tag: 'v0.10.0', version: '0.10.0', updaterAssets, signatureTexts };
+  const manifest = () => JSON.parse(readFixture('latest.json'));
+
+  it('was signed by the key the app embeds today, so installed apps can verify updates', () => {
+    const configured = parsePublicKey(tauriConfig.plugins.updater.pubkey);
+    for (const name of updaterAssets) {
+      const signature = parseSignature(signatureTexts[name]);
+      expect(signature.algorithm).toBe('ED');
+      expect(signature.keyId.equals(configured.keyId)).toBe(true);
+    }
+    expect(trustedCommentFields(parseSignature(signatureTexts['Flint_0.10.0_x64_en-US.msi']).trustedComment)).toMatchObject({
+      file: 'Flint_0.10.0_x64_en-US.msi', version: '0.10.0',
+    });
+  });
+
+  it('passes the manifest checks unchanged', () => {
+    expect(checkUpdaterManifest(manifest(), context)).toEqual([]);
+  });
+
+  it.each([
+    ['a different version', (m) => { m.version = '0.10.1'; }, 'latest.json version is 0.10.1; expected 0.10.0'],
+    ['no publication date', (m) => { delete m.pub_date; }, 'pub_date is missing'],
+    ['a missing NSIS platform', (m) => { delete m.platforms['windows-x86_64-nsis']; }, 'has no windows-x86_64-nsis entry'],
+    ['an unknown platform', (m) => { m.platforms['linux-x86_64'] = m.platforms['windows-x86_64']; }, 'unexpected platform linux-x86_64'],
+    ['a url from another release', (m) => { m.platforms['windows-x86_64'].url = m.platforms['windows-x86_64'].url.replace('v0.10.0', 'v0.9.2'); }, 'is not a download url of v0.10.0'],
+    ['no url', (m) => { delete m.platforms['windows-x86_64'].url; }, 'windows-x86_64: url (missing) is not a download url of v0.10.0'],
+    ['a url that does not decode', (m) => { m.platforms['windows-x86_64'].url += '%E0%A4%A'; }, 'windows-x86_64: url is not valid'],
+    ['a macOS entry pointing at the MSI', (m) => { m.platforms['darwin-aarch64'].url = m.platforms['windows-x86_64'].url; }, 'does not belong to that platform'],
+    ['a signature that is not the published one', (m) => { m.platforms['windows-x86_64'].signature = m.platforms['windows-x86_64-nsis'].signature; }, 'signature differs from the published'],
+  ])('fails when the manifest has %s', (_name, mutate, expected) => {
+    const changed = manifest();
+    mutate(changed);
+    expect(checkUpdaterManifest(changed, context).join('\n')).toContain(expected);
+  });
+
+  it('fails when a signature file was never published', () => {
+    const missing = { ...signatureTexts };
+    delete missing['Flint_0.10.0_x64-setup.exe'];
+    expect(checkUpdaterManifest(manifest(), { ...context, signatureTexts: missing }).join('\n')).toContain(
+      'windows-x86_64-nsis: Flint_0.10.0_x64-setup.exe.sig was not published',
+    );
+  });
+
+  it('reports a signature that matches the published file but cannot be read', () => {
+    const changed = manifest();
+    changed.platforms['windows-x86_64'].signature = 'garbage';
+    const garbled = { ...signatureTexts, 'Flint_0.10.0_x64_en-US.msi': 'garbage' };
+    expect(checkUpdaterManifest(changed, { ...context, signatureTexts: garbled }).join('\n'))
+      .toContain('windows-x86_64: signature is not a minisign file');
+  });
+
+  it('fails when the signed comment names another file or version', () => {
+    const signer = createSigner();
+    const build = (comment) => {
+      const signature = signer.sign(Buffer.from('x'), comment);
+      const entry = (asset) => ({ signature, url: `https://github.com/o/r/releases/download/v2.0.0/${asset}` });
+      return {
+        manifest: {
+          version: '2.0.0',
+          pub_date: '2026-01-01T00:00:00Z',
+          platforms: {
+            'windows-x86_64': entry('Flint_2.0.0_x64_en-US.msi'),
+            'windows-x86_64-msi': entry('Flint_2.0.0_x64_en-US.msi'),
+            'windows-x86_64-nsis': entry('Flint_2.0.0_x64-setup.exe'),
+            'darwin-aarch64': entry('Flint_aarch64.app.tar.gz'),
+            'darwin-aarch64-app': entry('Flint_aarch64.app.tar.gz'),
+          },
+        },
+        signatureTexts: Object.fromEntries(expectedAssets('2.0.0').updater.map((name) => [name, signature])),
+      };
+    };
+    const base = { repo: 'o/r', tag: 'v2.0.0', version: '2.0.0', updaterAssets: expectedAssets('2.0.0').updater };
+    const wrongFile = build('file:other.bin\tversion:2.0.0');
+    expect(checkUpdaterManifest(wrongFile.manifest, { ...base, signatureTexts: wrongFile.signatureTexts }).join('\n'))
+      .toContain('signed file name is other.bin; expected Flint_2.0.0_x64_en-US.msi');
+    const wrongVersion = build('file:Flint_2.0.0_x64_en-US.msi\tversion:1.0.0');
+    expect(checkUpdaterManifest(wrongVersion.manifest, { ...base, signatureTexts: wrongVersion.signatureTexts }).join('\n'))
+      .toContain('signed version is 1.0.0; expected 2.0.0');
+    expect(checkUpdaterManifest(null, base)).toEqual(['latest.json is not a JSON object']);
+  });
+});
+
+describe('asset inventory', () => {
+  const complete = expectedAssets('0.12.0-1').all;
+
+  it('expects the Tauri file names for each installer and its signature', () => {
+    expect([...complete].sort()).toEqual([
+      'Flint_0.12.0-1_aarch64.dmg',
+      'Flint_0.12.0-1_x64-setup.exe',
+      'Flint_0.12.0-1_x64-setup.exe.sig',
+      'Flint_0.12.0-1_x64_en-US.msi',
+      'Flint_0.12.0-1_x64_en-US.msi.sig',
+      'Flint_aarch64.app.tar.gz',
+      'Flint_aarch64.app.tar.gz.sig',
+      'latest.json',
+    ]);
+    expect(checkAssetInventory(complete, '0.12.0-1')).toEqual([]);
+  });
+
+  it('reports missing, unexpected and duplicate assets', () => {
+    const withoutDmg = complete.filter((name) => !name.endsWith('.dmg'));
+    expect(checkAssetInventory([...withoutDmg, 'build.log'], '0.12.0-1')).toEqual([
+      'missing asset Flint_0.12.0-1_aarch64.dmg',
+      'unexpected asset build.log',
+    ]);
+    expect(checkAssetInventory([...complete, 'latest.json'], '0.12.0-1')).toContain('duplicate asset names');
+  });
+
+  it('drops the MSI for NSIS-only releases and then rejects one that is present', () => {
+    const nsisOnly = expectedAssets('0.12.0-mvp', { windowsBundles: ['nsis'] }).all;
+    expect(nsisOnly.some((name) => name.endsWith('.msi'))).toBe(false);
+    expect(checkAssetInventory(nsisOnly, '0.12.0-mvp', { windowsBundles: ['nsis'] })).toEqual([]);
+    expect(checkAssetInventory([...nsisOnly, 'Flint_0.12.0-mvp_x64_en-US.msi'], '0.12.0-mvp', { windowsBundles: ['nsis'] }))
+      .toEqual(['unexpected asset Flint_0.12.0-mvp_x64_en-US.msi']);
+  });
+});
+
+describe('release record', () => {
+  const sha = 'a'.repeat(40);
+  const digest = `sha256:${'b'.repeat(64)}`;
+  const asset = (overrides = {}) => ({ name: 'Flint.msi', state: 'uploaded', size: 10, digest, ...overrides });
+  const draft = (overrides = {}) => ({ draft: true, prerelease: false, target_commitish: sha, assets: [asset()], ...overrides });
+  const options = (overrides = {}) => ({
+    version: '0.12.0', channel: 'stable', published: false, commit: sha, actualDigests: { 'Flint.msi': digest }, ...overrides,
+  });
+
+  it('accepts a complete stable draft built from the expected commit', () => {
+    expect(checkReleaseRecord(draft(), options())).toEqual({ problems: [], warnings: [] });
+  });
+
+  it('requires a draft before publishing and a published release afterwards', () => {
+    expect(checkReleaseRecord(draft({ draft: false }), options()).problems).toEqual(['release is published; expected a draft']);
+    expect(checkReleaseRecord(draft(), options({ published: true })).problems).toEqual(['release is a draft; expected published']);
+    expect(checkReleaseRecord(draft({ draft: false }), options({ published: true })).problems).toEqual([]);
+  });
+
+  it('keeps stable releases out of the prerelease channel and evaluation releases out of latest', () => {
+    expect(checkReleaseRecord(draft({ prerelease: true }), options()).problems)
+      .toEqual(['prerelease flag is true; stable version 0.12.0 needs false']);
+    expect(checkReleaseRecord(draft(), options({ channel: 'evaluation' })).problems)
+      .toEqual(['prerelease flag is false; evaluation version 0.12.0 needs true']);
+    expect(checkReleaseRecord(draft(), options({ version: '0.12.0-1' })).problems)
+      .toEqual(['prerelease flag is false; stable version 0.12.0-1 needs true']);
+    expect(checkReleaseRecord(draft({ prerelease: true }), options({ version: '0.12.0-1' })).problems).toEqual([]);
+  });
+
+  it('requires the release to tag the commit that was built, not a branch name', () => {
+    const other = 'c'.repeat(40);
+    expect(checkReleaseRecord(draft({ target_commitish: other }), options()).problems)
+      .toEqual([`release targets ${other} but ${sha} was built; publishing would tag the wrong commit`]);
+    expect(checkReleaseRecord(draft({ target_commitish: 'main' }), options()).problems).toHaveLength(1);
+    expect(checkReleaseRecord(draft({ target_commitish: 'main' }), options({ commit: undefined })).problems).toEqual([]);
+  });
+
+  it('rejects an asset that is not fully uploaded or is empty', () => {
+    expect(checkReleaseRecord(draft({ assets: [asset({ state: 'starter' })] }), options()).problems)
+      .toEqual(['Flint.msi is starter, not uploaded']);
+    expect(checkReleaseRecord(draft({ assets: [asset({ size: 0 })] }), options()).problems)
+      .toEqual(['Flint.msi is empty']);
+  });
+
+  it('compares the downloaded bytes with the digest recorded at upload', () => {
+    const wrong = `sha256:${'d'.repeat(64)}`;
+    expect(checkReleaseRecord(draft(), options({ actualDigests: { 'Flint.msi': wrong } })).problems)
+      .toEqual([`Flint.msi digest ${wrong} differs from the uploaded ${digest}`]);
+    expect(checkReleaseRecord(draft({ assets: [asset({ digest: undefined })] }), options()))
+      .toEqual({ problems: [], warnings: ['Flint.msi has no upload digest'] });
+  });
+});
+
+describe('version precedence', () => {
+  it.each([
+    ['0.10.0', '0.9.2', 1],
+    ['0.9.2', '0.10.0', -1],
+    ['1.0.0', '1.0.0', 0],
+    ['0.12.0-1', '0.12.0', -1],
+    ['0.12.0', '0.12.0-1', 1],
+    ['0.12.0-2', '0.12.0-10', -1],
+    ['0.12.0-alpha', '0.12.0-1', 1],
+    ['0.12.0-1', '0.12.0-1.1', -1],
+    ['0.12.0-rc.2', '0.12.0-rc.1', 1],
+    ['0.12.0-rc.1', '0.12.0-rc.1', 0],
+    ['0.12.0-1', '0.12.0-rc', -1],
+  ])('%s against %s is %i', (a, b, expected) => {
+    expect(compareVersions(a, b)).toBe(expected);
+  });
+
+  it('refuses text that is not a version', () => {
+    expect(() => compareVersions('next', '1.0.0')).toThrow('cannot compare next and 1.0.0');
+  });
+});
+
+describe('release verification command', () => {
+  it('parses the flags the workflow passes', () => {
+    expect(parseArguments(['--tag', 'v0.12.0-1', '--channel', 'evaluation', '--repo', 'a/b', '--windows-bundles', 'nsis', '--previous-tag', 'v0.10.0', '--commit', 'abc', '--published', '--dir', 'x', '--offline']))
+      .toMatchObject({
+        tag: 'v0.12.0-1', version: '0.12.0-1', channel: 'evaluation', repo: 'a/b', windowsBundles: ['nsis'],
+        previousTag: 'v0.10.0', commit: 'abc', published: true, dir: 'x', offline: true,
+      });
+    expect(parseArguments(['--tag', 'v1.0.0'])).toMatchObject({ channel: 'stable', published: false, windowsBundles: ['msi', 'nsis'] });
+  });
+
+  it.each([
+    [[], '--tag must look like'],
+    [['--tag', '1.0.0'], '--tag must look like'],
+    [['--tag', 'v1.0.0', '--previous-tag', 'main'], '--previous-tag must look like'],
+    [['--tag', 'v1.0.0', '--offline'], '--offline requires --dir'],
+    [['--tag', 'v1.0.0', '--windows-bundles', 'msi,zip'], '--windows-bundles must list'],
+    [['--tag', 'v1.0.0', '--repo'], '--repo requires a value'],
+    [['--tag', 'v1.0.0', '--bogus'], 'Unknown argument --bogus'],
+  ])('rejects %j', (argv, message) => {
+    expect(() => parseArguments(argv)).toThrow(message);
+  });
+
+  describe('against a generated release directory', () => {
+    const version = '1.2.3';
+    const base = `https://github.com/o/r/releases/download/v${version}/`;
+
+    function buildRelease() {
+      const signer = createSigner();
+      const root = temporaryDirectory();
+      fs.mkdirSync(path.join(root, 'src-tauri'));
+      const writeConfig = (pubkey, endpoints = [CANONICAL_UPDATER_ENDPOINT]) => fs.writeFileSync(
+        path.join(root, 'src-tauri', 'tauri.conf.json'),
+        JSON.stringify({ plugins: { updater: { pubkey, endpoints } } }),
+      );
+      writeConfig(signer.pubkey);
+      const dir = path.join(root, 'assets');
+      fs.mkdirSync(dir);
+      const { updater, all } = expectedAssets(version);
+      const signatures = {};
+      for (const name of all.filter((asset) => !asset.endsWith('.sig') && asset !== 'latest.json')) {
+        const content = Buffer.from(`bytes of ${name}`);
+        fs.writeFileSync(path.join(dir, name), content);
+        if (updater.includes(name)) {
+          const signedName = name === 'Flint_aarch64.app.tar.gz' ? 'Flint.app.tar.gz' : name;
+          signatures[name] = signer.sign(content, `timestamp:1\tfile:${signedName}\tversion:${version}`);
+          fs.writeFileSync(path.join(dir, `${name}.sig`), signatures[name]);
+        }
+      }
+      const entry = (name) => ({ signature: signatures[name], url: `${base}${name}` });
+      fs.writeFileSync(path.join(dir, 'latest.json'), JSON.stringify({
+        version,
+        pub_date: '2026-01-01T00:00:00.000Z',
+        platforms: {
+          'windows-x86_64': entry(updater[0]),
+          'windows-x86_64-msi': entry(updater[0]),
+          'windows-x86_64-nsis': entry(updater[1]),
+          'darwin-aarch64': entry(updater[2]),
+          'darwin-aarch64-app': entry(updater[2]),
+        },
+      }));
+      const options = { tag: `v${version}`, version, channel: 'stable', repo: 'o/r', offline: true, dir, windowsBundles: ['msi', 'nsis'] };
+      return { root, dir, options, writeConfig, signer };
+    }
+    const run = (release, extra = {}) => {
+      const errors = [];
+      const failures = verifyRelease({ ...release.options, ...extra.options }, { log() {}, error: (message) => errors.push(message) }, { configRoot: release.root, ...extra.deps });
+      return { failures, errors };
+    };
+
+    it('accepts a complete, correctly signed release', () => {
+      expect(run(buildRelease())).toEqual({ failures: [], errors: [] });
+    });
+
+    it('fails when an installer was changed after signing', () => {
+      const release = buildRelease();
+      fs.appendFileSync(path.join(release.dir, 'Flint_1.2.3_x64_en-US.msi'), 'x');
+      expect(run(release).failures).toEqual(['Flint_1.2.3_x64_en-US.msi: the file does not match its signature']);
+    });
+
+    it('fails when the app embeds a different updater key', () => {
+      const release = buildRelease();
+      release.writeConfig(createSigner().pubkey);
+      const { failures } = run(release);
+      expect(failures).toHaveLength(3);
+      expect(failures.every((message) => /signed with key/.test(message))).toBe(true);
+    });
+
+    it('fails when the dmg or latest.json is missing', () => {
+      const release = buildRelease();
+      fs.rmSync(path.join(release.dir, 'Flint_1.2.3_aarch64.dmg'));
+      expect(run(release).failures).toEqual(['missing asset Flint_1.2.3_aarch64.dmg']);
+      fs.rmSync(path.join(release.dir, 'latest.json'));
+      expect(run(release).failures).toEqual([
+        'missing asset latest.json',
+        'missing asset Flint_1.2.3_aarch64.dmg',
+        'latest.json was not downloaded',
+      ]);
+    });
+
+    it('fails on a latest.json that is not JSON', () => {
+      const release = buildRelease();
+      fs.writeFileSync(path.join(release.dir, 'latest.json'), '{');
+      expect(run(release).failures[0]).toMatch(/^latest\.json is not valid JSON/);
+    });
+
+    it('fails on a non-canonical updater endpoint', () => {
+      const release = buildRelease();
+      release.writeConfig(release.signer.pubkey, ['https://example.com/latest.json']);
+      expect(run(release).failures).toEqual([`updater endpoint must be exactly ${CANONICAL_UPDATER_ENDPOINT}`]);
+    });
+
+    it('fails on a malformed updater key', () => {
+      const release = buildRelease();
+      release.writeConfig('not a key');
+      expect(run(release).failures).toEqual(['updater public key is not a minisign file']);
+    });
+
+    it('refuses a prerelease on the stable channel and an invalid version', () => {
+      const release = buildRelease();
+      expect(run(release, { options: { tag: 'v1.2.3-1', version: '1.2.3-1' } }).failures).toEqual([
+        '1.2.3-1 is a prerelease but the release channel is stable',
+      ]);
+      expect(run(release, { options: { version: 'next' } }).failures).toEqual(['invalid version']);
+    });
+
+    describe('updater key continuity with the previous release', () => {
+      const previous = (pubkey, tag = 'v1.0.0') => ({
+        options: { previousTag: tag },
+        deps: { readPreviousConfig: () => JSON.stringify({ plugins: { updater: { pubkey } } }) },
+      });
+
+      it('passes when the key is unchanged and the version is newer', () => {
+        const release = buildRelease();
+        expect(run(release, previous(release.signer.pubkey)).failures).toEqual([]);
+      });
+
+      it('fails when the key changed', () => {
+        const release = buildRelease();
+        expect(run(release, previous(createSigner().pubkey)).failures).toEqual([
+          'updater key differs from v1.0.0; apps installed from it cannot verify this release',
+        ]);
+      });
+
+      it('fails when the version is not newer than the previous release', () => {
+        const release = buildRelease();
+        expect(run(release, previous(release.signer.pubkey, 'v1.2.3')).failures).toEqual([
+          '1.2.3 is not newer than v1.2.3, so the updater would never offer it',
+        ]);
+      });
+
+      it('reports a previous tag that cannot be read', () => {
+        const release = buildRelease();
+        const unreadable = { options: { previousTag: 'v0.0.1' }, deps: { readPreviousConfig: () => { throw new Error('unknown revision'); } } };
+        expect(run(release, unreadable).failures).toEqual(['could not read v0.0.1: unknown revision']);
+      });
+    });
+  });
+});

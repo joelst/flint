@@ -110,6 +110,8 @@ If a paid Apple Developer account is ever added, set the secrets below and `taur
 | `AZURE_CLIENT_ID` | Client/application ID for GitHub OIDC Azure login |
 | `AZURE_TENANT_ID` | Azure tenant ID |
 | `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+| `TAURI_SIGNING_PRIVATE_KEY` | Tauri updater signing key (section 3). Release builds need it to sign the updater artifacts; `--no-sign` local builds do not |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Password for that key |
 | `APPLE_CERTIFICATE` | *Optional* — Base64-encoded `.p12` (macOS). Unset = unsigned macOS builds (see section 1) |
 | `APPLE_CERTIFICATE_PASSWORD` | *Optional* — `.p12` password |
 | `APPLE_SIGNING_IDENTITY` | *Optional* — certificate identity, e.g. `Developer ID Application: Name (TEAMID)` |
@@ -129,11 +131,11 @@ permissions:
   id-token: write
 ```
 
-This lets `tauri-action` create releases and upload installers + updater metadata, and lets `azure/login` request an OIDC token for Azure Trusted Signing.
+This lets `tauri-action` create releases and upload installers + updater metadata, and lets `azure/login` request an OIDC token for Azure Trusted Signing. The `verify-release` job narrows its own token to `contents: write`, because only a token with write access can list a draft release.
 
 ### Optional environment hardening
 
-**Settings → Environments → `release`**: required reviewers / protected branches, then set `environment: release` on the release job.
+The release job already runs in the `release` environment, and the Azure federated credential's subject (`repo:joelst/flint:environment:release`) depends on it. **Settings → Environments → `release`** can add required reviewers. A deployment branch or tag policy limits which refs can reach the signing secrets, and it also blocks dry runs dispatched from a feature branch, so allow those branches or dispatch dry runs from the default branch.
 
 ---
 
@@ -173,17 +175,33 @@ cosmetic one.
 
 ## 4. Test the pipeline
 
+Every run builds a **draft** release. A draft is invisible to the updater and to anyone without write access; only publishing makes it public.
+
+### What the workflow checks
+
+- **Before building:** the version must look like `1.2.3` or `1.2.3-1`, `verify:release` checks the release metadata, and the run **refuses to continue when a published release already exists for the tag**. Publishing a draft that has no tag yet makes GitHub create the tag, and that tag push starts this workflow again; without the refusal the second build would replace the assets that were verified before publication. A draft can be rebuilt; a published release cannot.
+- **After both builds:** the **Verify draft release** job runs `scripts/verify-release-assets.cjs` against the draft. It checks the exact asset inventory, every upload digest, that the draft is a draft with the right prerelease flag and targets the built commit, that `latest.json` names this version, these platforms and this release's URLs with the same signature text as each published `.sig`, and that every updater artifact's minisign signature verifies against the public key in `tauri.conf.json`. Against the previous stable it also requires the same updater key and, for a stable release, a newer version. Publish only after it passes.
+
+Run the same check from a workstation (`gh` needs write access to see a draft):
+
+```bash
+npm run verify:release-assets -- --tag vX.Y.Z --channel stable --commit <built commit sha> --previous-tag vA.B.C
+```
+
+Pass `--published` to check a release after it is public. The job needs `scripts/verify-release-assets.cjs` at the built commit, so it fails with a message on tags that predate the script.
+
 ### Dry run (no tag)
 
 1. **Actions → Release → Run workflow**
-2. Enter a version such as `0.7.0-rc1`
-3. Confirm draft release + artifacts when secrets are present
+2. Enter a version with a numeric pre-release identifier, such as `1.2.3-1`, and set `channel` to `evaluation`. A non-numeric identifier such as `-rc1` builds NSIS only, because the WiX MSI bundler accepts only numeric pre-release identifiers, and skips the installed-MSI smoke below.
+3. Wait for both build jobs and **Verify draft release**; the draft then holds the installers, signatures and `latest.json`.
+4. Delete the draft. A dry run is never published.
 
 ### Full path with throwaway tag
 
 ```bash
-git tag v0.7.0-test
-git push origin v0.7.0-test
+git tag vX.Y.Z-1
+git push origin vX.Y.Z-1
 ```
 
 ### Rebuild an existing tag after workflow fixes
@@ -197,13 +215,13 @@ To rebuild that existing source without retagging:
 3. Set `version` to the release version, for example `0.7.0`.
 4. Set `checkout_ref` to the tag to build, for example `v0.7.0`.
 
-This runs the fixed workflow under the `release` environment while checking out the tagged source for the build.
+This runs the fixed workflow under the `release` environment while checking out the tagged source for the build. The release must still be a draft; a published release is refused.
 
 ### Expected artifacts
 
-- Windows: `*.msi`, `*-setup.exe`
-- macOS: `.dmg` / app zip
-- Updater: `latest.json`, `*.sig`
+- Windows x64: `Flint_<version>_x64_en-US.msi` (not built for non-numeric pre-release identifiers) and `Flint_<version>_x64-setup.exe`
+- macOS, Apple silicon only: `Flint_<version>_aarch64.dmg` and `Flint_aarch64.app.tar.gz`
+- Updater: `latest.json` and a `.sig` for every updater artifact (MSI, setup.exe, app archive)
 
 For numeric prerelease identifiers and stable builds, the Windows release job
 installs the signed MSI into its temporary directory, verifies the installed
@@ -215,13 +233,16 @@ updater/rollback; qualify those separately before publishing a stable release.
 
 ## 5. Cut a real release
 
-1. Reconcile `CHANGELOG.md` / changesets for the version.
+1. Reconcile `CHANGELOG.md` / changesets for the version, then merge the **Version Packages** pull request so `package.json`, `tauri.conf.json`, `Cargo.toml` and `CHANGELOG.md` carry it. The release body is only "See CHANGELOG for details.", so `CHANGELOG.md` is the release notes.
 2. Updater pubkey + endpoint configured (not placeholders).
 3. Azure Trusted Signing secrets/variables present (Windows). Apple secrets are optional — without them the macOS build ships unsigned (see section 1 for user install instructions).
 4. Green CI on the release branch / PR to `main`.
-5. Tag `vX.Y.Z` → release workflow → review draft → publish.
-6. Publish as the **latest full release** — leave "Set as a pre-release" unchecked,
+5. After a change to the pipeline, signing or the runtime, dry-run an evaluation candidate first (section 4).
+6. Tag `vX.Y.Z` on the merged commit and push it → release workflow → a **draft** that **Verify draft release** has passed. Cut real releases tag-first: publishing a draft built from a dispatch run creates the tag, and the tag-push run then stops at the published-release refusal.
+7. Qualify what the workflow does not test (the end of section 4) before publishing a stable release.
+8. Publish the draft as the **latest full release** — leave "Set as a pre-release" unchecked,
    or the updater will not see it (see section 3).
+9. Check `curl -sL https://github.com/joelst/flint/releases/latest/download/latest.json` reports the new version, then sweep the prose that names the published stable: `git grep -n -E "published stable|That release is" -- README.md docs`.
 
 Versioning details: [DEVELOPMENT.md](./DEVELOPMENT.md#versioning--changesets).
 

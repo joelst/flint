@@ -41,10 +41,19 @@ jobs:
             target: aarch64-apple-darwin
             bundles: dmg,app
     runs-on: ${{ matrix.os }}
+    # Both legs compute the same values, so whichever finishes last supplies them to verify-release.
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      channel: ${{ steps.version.outputs.channel }}
+      win_bundles: ${{ steps.version.outputs.win_bundles }}
+      commit: ${{ steps.checkout.outputs.commit }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - name: Check out the release source
+        id: checkout
+        uses: actions/checkout@v7.0.1
         with:
           ref: ${{ inputs.checkout_ref || github.ref }}
+          persist-credentials: false
 
       - name: Validate release inputs
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.version == '' && !startsWith(github.ref, 'refs/tags/v') }}
@@ -85,8 +94,9 @@ jobs:
           cache: "npm"
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Cache Foundry native payload
@@ -119,14 +129,23 @@ jobs:
       - name: Set version from tag or dispatch input
         id: version
         shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          INPUT_CHANNEL: ${{ github.event.inputs.channel }}
         run: |
-          if [ -n "${{ github.event.inputs.version }}" ]; then
-            VERSION="${{ github.event.inputs.version }}"
+          if [ -n "$INPUT_VERSION" ]; then
+            VERSION="$INPUT_VERSION"
           else
             VERSION=${GITHUB_REF#refs/tags/v}
           fi
           if [ -z "$VERSION" ]; then
             echo "Error: VERSION is empty."
+            exit 1
+          fi
+          # A newline in the value would write forged keys into $GITHUB_OUTPUT, so reject
+          # anything that is not a plain version before it is used. Strict SemVer is checked below.
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::The version must look like 1.2.3 or 1.2.3-1."
             exit 1
           fi
           RAW_VERSION="$VERSION"
@@ -144,7 +163,7 @@ jobs:
             PRERELEASE_ID="${PRERELEASE_ID%%+*}"
           fi
 
-          CHANNEL="${{ github.event.inputs.channel || 'stable' }}"
+          CHANNEL="${INPUT_CHANNEL:-stable}"
           if [ "$CHANNEL" != "stable" ] && [ "$CHANNEL" != "evaluation" ]; then
             echo "Error: channel must be stable or evaluation."
             exit 1
@@ -177,9 +196,30 @@ jobs:
             echo "win_bundles=msi,nsis" >> "$GITHUB_OUTPUT"
           fi
 
+      # `releases/tags/<tag>` answers only for a published release; a draft is a 404. Publishing a draft
+      # that has no tag yet makes GitHub create the tag, and that tag push starts this workflow again.
+      # Without this check the second build would replace the assets that were verified before publication.
+      - name: Refuse to rebuild a published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+        run: |
+          if response="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.html_url' 2>&1)"; then
+            echo "::error::Release $TAG is already published ($response). Its assets were verified before publication and a rebuild would replace them. Ship a change under a new version."
+            exit 1
+          fi
+          case "$response" in
+            *"HTTP 404"*) echo "No published release for $TAG; a draft may be built or replaced." ;;
+            *)
+              echo "::error::Could not tell whether $TAG is published: $response"
+              exit 1
+              ;;
+          esac
+
       - name: Azure login for Windows signing
         if: ${{ matrix.os == 'windows-latest' }}
-        uses: azure/login@v2
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -252,7 +292,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build and Release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -268,6 +308,7 @@ jobs:
           AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
         with:
           tagName: v${{ steps.version.outputs.version }}
+          releaseCommitish: ${{ steps.checkout.outputs.commit }}
           releaseName: "Flint v${{ steps.version.outputs.version }}"
           releaseBody: "See CHANGELOG for details."
           releaseDraft: true
@@ -344,3 +385,55 @@ jobs:
           name: ${{ matrix.target }}-symbols
           path: src-tauri/target/${{ matrix.target }}/release/*.pdb
           retention-days: 30
+
+  # Runs once both legs have uploaded, while the release is still a draft that no updater can see.
+  # A missing asset, a manifest that disagrees with the files, or a signature that the key in the
+  # app rejects fails here; publish the draft only after this job is green. Reading a draft needs
+  # contents: write, which is why the permission is not contents: read.
+  verify-release:
+    name: Verify draft release
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the built commit
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Verify assets, manifest and signatures
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release.outputs.version }}
+          CHANNEL: ${{ needs.release.outputs.channel }}
+          WIN_BUNDLES: ${{ needs.release.outputs.win_bundles }}
+          COMMIT: ${{ needs.release.outputs.commit }}
+        run: |
+          if [ ! -f scripts/verify-release-assets.cjs ]; then
+            echo "::error::Commit $COMMIT predates scripts/verify-release-assets.cjs. Verify the draft from a newer checkout with: node scripts/verify-release-assets.cjs --tag v$VERSION --channel $CHANNEL --commit $COMMIT"
+            exit 1
+          fi
+          args=(--tag "v$VERSION" --channel "$CHANNEL" --windows-bundles "$WIN_BUNDLES" --commit "$COMMIT")
+          # releases/latest skips drafts and prereleases, so it is the stable release installed apps run.
+          if previous="$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' 2>&1)"; then
+            args+=(--previous-tag "$previous")
+          else
+            case "$previous" in
+              *"HTTP 404"*) echo "No published release yet; the previous-version checks are skipped." ;;
+              *)
+                echo "::error::Could not read the latest published release: $previous"
+                exit 1
+                ;;
+            esac
+          fi
+          node scripts/verify-release-assets.cjs "${args[@]}"

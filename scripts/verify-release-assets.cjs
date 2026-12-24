@@ -1,0 +1,230 @@
+#!/usr/bin/env node
+/**
+ * Verify a Flint GitHub release before it can become the updater's `latest`:
+ * asset inventory, upload digests, the `latest.json` manifest, and the minisign
+ * signature of every updater artifact against the key embedded in the app.
+ *
+ * Usage:
+ *   node scripts/verify-release-assets.cjs --tag v0.12.0 [--channel stable|evaluation]
+ *     [--repo owner/name] [--windows-bundles msi,nsis] [--previous-tag v0.10.0]
+ *     [--commit <sha>] [--published] [--dir <download dir>] [--offline]
+ *
+ * Without --published the release must still be a draft. With --offline the release is
+ * the directory given by --dir (no GitHub access, no upload digests). GitHub access
+ * uses the `gh` CLI, so GH_TOKEN needs write access to see draft releases.
+ */
+
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { execFileSync, spawnSync } = require('node:child_process');
+const { isStrictSemver, normalizeVersion, validateReleaseInputs, CANONICAL_UPDATER_ENDPOINT, isCanonicalUpdaterEndpoint } = require('./release-metadata.cjs');
+const assets = require('./release-assets.cjs');
+
+const root = path.resolve(__dirname, '..');
+const TAG_PATTERN = /^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+
+function parseArguments(argv) {
+  const options = { channel: 'stable', published: false, offline: false, windowsBundles: ['msi', 'nsis'] };
+  const valueFlags = new Map([
+    ['--tag', 'tag'], ['--channel', 'channel'], ['--repo', 'repo'], ['--previous-tag', 'previousTag'],
+    ['--commit', 'commit'], ['--dir', 'dir'], ['--windows-bundles', 'windowsBundles'],
+  ]);
+  for (let index = 0; index < argv.length; index += 1) {
+    const flag = argv[index];
+    if (flag === '--published') options.published = true;
+    else if (flag === '--offline') options.offline = true;
+    else if (valueFlags.has(flag)) {
+      const value = argv[index + 1];
+      if (!value || value.startsWith('--')) throw new Error(`${flag} requires a value`);
+      options[valueFlags.get(flag)] = flag === '--windows-bundles' ? value.split(',') : value;
+      index += 1;
+    } else {
+      throw new Error(`Unknown argument ${flag}`);
+    }
+  }
+  if (!options.tag || !TAG_PATTERN.test(options.tag)) throw new Error('--tag must look like v1.2.3 or v1.2.3-1');
+  if (options.previousTag && !TAG_PATTERN.test(options.previousTag)) throw new Error('--previous-tag must look like v1.2.3');
+  if (options.offline && !options.dir) throw new Error('--offline requires --dir');
+  if (!options.windowsBundles.every((bundle) => bundle === 'msi' || bundle === 'nsis')) {
+    throw new Error('--windows-bundles must list msi and/or nsis');
+  }
+  options.repo = options.repo || process.env.GITHUB_REPOSITORY || 'joelst/flint';
+  options.version = options.tag.slice(1);
+  return options;
+}
+
+function gh(args) {
+  const result = spawnSync('gh', args, { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Error(`gh ${args.slice(0, 2).join(' ')} failed: ${(result.stderr || '').trim()}`);
+  return result.stdout;
+}
+
+function findRelease(repo, tag) {
+  const lines = gh(['api', `repos/${repo}/releases`, '--paginate', '--jq', `.[] | select(.tag_name == "${tag}")`])
+    .split('\n').filter(Boolean);
+  if (lines.length === 0) throw new Error(`no release with tag ${tag} (draft releases need a token with write access)`);
+  if (lines.length > 1) throw new Error(`${lines.length} releases share tag ${tag}`);
+  return JSON.parse(lines[0]);
+}
+
+function downloadAsset(repo, asset, destination) {
+  const fd = fs.openSync(destination, 'w');
+  try {
+    const result = spawnSync('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`], {
+      stdio: ['ignore', fd, 'pipe'],
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error(`downloading ${asset.name} failed: ${String(result.stderr || '').trim()}`);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function readTauriConfig(contents) {
+  const config = JSON.parse(contents);
+  return { pubkey: config.plugins?.updater?.pubkey, endpoints: config.plugins?.updater?.endpoints || [] };
+}
+
+function readTaggedConfig(tag, cwd) {
+  return execFileSync('git', ['show', `${tag}:src-tauri/tauri.conf.json`], {
+    cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+  });
+}
+
+function verifyRelease(options, log = console, { configRoot = root, readPreviousConfig = readTaggedConfig } = {}) {
+  const results = [];
+  const pass = (message) => { log.log(`✓ ${message}`); };
+  const fail = (message) => { log.error(`✗ ${message}`); results.push(message); };
+  const warn = (message) => { log.log(`! ${message}`); };
+
+  const normalized = normalizeVersion(options.version);
+  const inputError = isStrictSemver(normalized) ? validateReleaseInputs(normalized, options.channel) : 'invalid version';
+  if (inputError) {
+    fail(inputError);
+    return results;
+  }
+
+  const configuration = readTauriConfig(fs.readFileSync(path.join(configRoot, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+  let publicKey;
+  try {
+    publicKey = assets.parsePublicKey(configuration.pubkey);
+    pass(`updater key ${assets.formatKeyId(publicKey.keyId)} parsed from tauri.conf.json`);
+  } catch (error) {
+    fail(error.message);
+    return results;
+  }
+  if (configuration.endpoints.length !== 1 || !isCanonicalUpdaterEndpoint(configuration.endpoints[0])) {
+    fail(`updater endpoint must be exactly ${CANONICAL_UPDATER_ENDPOINT}`);
+  } else {
+    pass('updater endpoint is the canonical latest.json URL');
+  }
+
+  if (options.previousTag) {
+    try {
+      const previous = readTauriConfig(readPreviousConfig(options.previousTag, configRoot));
+      if (previous.pubkey === configuration.pubkey) pass(`updater key unchanged since ${options.previousTag}, so installed apps can verify this update`);
+      else fail(`updater key differs from ${options.previousTag}; apps installed from it cannot verify this release`);
+      if (options.channel === 'stable') {
+        if (assets.compareVersions(normalized, options.previousTag.slice(1)) > 0) pass(`${normalized} is newer than ${options.previousTag}`);
+        else fail(`${normalized} is not newer than ${options.previousTag}, so the updater would never offer it`);
+      }
+    } catch (error) {
+      fail(`could not read ${options.previousTag}: ${error.message}`);
+    }
+  }
+
+  const workDirectory = options.dir ? path.resolve(options.dir) : fs.mkdtempSync(path.join(os.tmpdir(), 'flint-release-'));
+  fs.mkdirSync(workDirectory, { recursive: true });
+  try {
+    let listing;
+    if (options.offline) {
+      listing = fs.readdirSync(workDirectory).map((name) => ({ name, size: fs.statSync(path.join(workDirectory, name)).size }));
+    } else {
+      const release = findRelease(options.repo, options.tag);
+      listing = release.assets;
+      const actualDigests = {};
+      for (const asset of listing) {
+        downloadAsset(options.repo, asset, path.join(workDirectory, asset.name));
+        actualDigests[asset.name] = `sha256:${assets.hashFile(path.join(workDirectory, asset.name), 'sha256').toString('hex')}`;
+      }
+      const record = assets.checkReleaseRecord(release, {
+        version: normalized, channel: options.channel, published: options.published, commit: options.commit, actualDigests,
+      });
+      if (record.problems.length === 0) pass(`release ${options.tag} record is consistent: ${options.published ? 'published' : 'draft'}, prerelease=${release.prerelease}, ${listing.length} assets match their upload digests`);
+      for (const problem of record.problems) fail(problem);
+      for (const warning of record.warnings) warn(warning);
+    }
+
+    const names = listing.map((asset) => asset.name);
+    const inventory = assets.checkAssetInventory(names, normalized, { windowsBundles: options.windowsBundles });
+    if (inventory.length === 0) pass(`asset inventory is exactly the ${names.length} expected files`);
+    for (const problem of inventory) fail(problem);
+
+    const expected = assets.expectedAssets(normalized, { windowsBundles: options.windowsBundles });
+    const signatureTexts = {};
+    for (const name of expected.updater) {
+      const signaturePath = path.join(workDirectory, `${name}.sig`);
+      if (fs.existsSync(signaturePath)) signatureTexts[name] = fs.readFileSync(signaturePath, 'utf8');
+    }
+    const manifestPath = path.join(workDirectory, 'latest.json');
+    if (!fs.existsSync(manifestPath)) {
+      fail('latest.json was not downloaded');
+      return results;
+    }
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    } catch (error) {
+      fail(`latest.json is not valid JSON: ${error.message}`);
+      return results;
+    }
+    const manifestProblems = assets.checkUpdaterManifest(manifest, {
+      repo: options.repo, tag: options.tag, version: normalized, updaterAssets: expected.updater, signatureTexts,
+    });
+    if (manifestProblems.length === 0) pass(`latest.json describes ${normalized} for ${Object.keys(manifest.platforms).join(', ')}`);
+    for (const problem of manifestProblems) fail(`latest.json: ${problem}`);
+
+    for (const name of expected.updater) {
+      const filePath = path.join(workDirectory, name);
+      if (!fs.existsSync(filePath) || signatureTexts[name] === undefined) continue;
+      try {
+        const problems = assets.verifySignedFile(publicKey, assets.parseSignature(signatureTexts[name]), filePath);
+        if (problems.length === 0) pass(`${name} verifies against the updater key`);
+        for (const problem of problems) fail(`${name}: ${problem}`);
+      } catch (error) {
+        fail(`${name}: ${error.message}`);
+      }
+    }
+  } finally {
+    if (!options.dir) fs.rmSync(workDirectory, { recursive: true, force: true });
+  }
+  return results;
+}
+
+if (require.main === module) {
+  let options;
+  try {
+    options = parseArguments(process.argv.slice(2));
+  } catch (error) {
+    console.error(`${error.message}\nSee the usage comment at the top of scripts/verify-release-assets.cjs.`);
+    process.exit(2);
+  }
+  let failures;
+  try {
+    failures = verifyRelease(options);
+  } catch (error) {
+    console.error(`✗ ${error.message}`);
+    process.exit(1);
+  }
+  if (failures.length > 0) {
+    console.error(`\n${failures.length} problem(s) found in release ${options.tag}.`);
+    process.exit(1);
+  }
+  console.log(`\nRelease ${options.tag} verified.`);
+}
+
+module.exports = { parseArguments, verifyRelease };
