@@ -10,7 +10,7 @@ For signed release pipeline setup, see [RELEASE.md](./RELEASE.md).
 
 ## Prerequisites
 
-- **Node.js 22+** + npm (needed to *build* Flint; release installers **bundle** a Node binary for the sidecar — Spike A)
+- **Node.js 22+** + npm (needed to *build* Flint; release installers **bundle** a Node binary for the sidecar)
 - **Rust** + Cargo (Tauri)
 - Windows: Visual Studio Build Tools / MSVC for native builds (use `build-local.ps1` if `cl.exe` / SignTool paths need wiring)
 
@@ -18,7 +18,7 @@ For signed release pipeline setup, see [RELEASE.md](./RELEASE.md).
 
 `npm ci --ignore-scripts` skips that download, and `npm ci` replaces `node_modules`, discarding any native payload already in `node_modules/foundry-local-sdk/prebuilds/`. After either, run `npm run ensure:foundry` to restore it. On macOS the check also reads the ONNX Runtime dylib's Mach-O install-name version, so a payload left from an older SDK is rejected rather than reused.
 
-### Bundled Node runtime (Spike A)
+### Bundled Node runtime
 
 End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node`), so PATH Node is not required when the package is complete.
 
@@ -149,7 +149,7 @@ shared hotspots, and the `npm run verify:ipc-contracts` check.
 
 Direct use of `foundry-local-sdk` from the Svelte frontend hits bundling limits (Node core modules externalized; native prebuilts/DLL resolution). The JS sidecar is the current production path for all Foundry integration.
 
-**Spike A (in progress):** ship a **bundled Node** binary via Tauri `externalBin` so end users need not install Node. A full Rust Foundry bridge remains the longer-term path to remove the Node process entirely.
+Release installers ship a **bundled Node** binary via Tauri `externalBin`, so end users need not install Node ([details](#bundled-node-runtime)). A full Rust Foundry bridge remains the longer-term path to remove the Node process entirely.
 
 The sidecar emits `{ "ready": true }` after listener setup and lazy-loads the SDK
 on first `init`. Rust resolves the trusted packaged resource path, configures
@@ -311,7 +311,7 @@ Empirical co-residency / HTTP routing tests for multi-model load:
 ## UI / state conventions
 
 - Svelte 5 runes (`$state`, `$derived`, `$effect`) in `+page.svelte`.
-- Chat persistence: `localStorage` key `flint-chat-persist`.
+- Conversations persist in `localStorage` key `flint-conversations-v2`; `flint-chat-persist` holds app settings and the pre-v2 thread frozen at launch (see [Conversations and storage](../.github/copilot-instructions.md#conversations-and-storage)).
 - STT/vision filtering is metadata-driven (`task`, `capabilities`, aliases) — avoid hardcoded model family lists.
 - Diagnostics and Integrations surface the local OpenAI-compatible endpoint; keep them aligned with sidecar service state.
 
