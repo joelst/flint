@@ -142,9 +142,11 @@ describe('recipes that open or reach the endpoint', () => {
     expect(limitations).toMatch(/widen the bind in Settings → Network.*no authentication/);
   });
 
-  it('labels the unrun Continue YAML snippet where it is copied, not only in the notes', () => {
-    const yaml = recipe('continue-dev').snippets.unix.find((snippet) => snippet.language === 'yaml')!;
+  it('labels the unrun Continue YAML snippet without a verified card badge', () => {
+    const continueDev = recipe('continue-dev');
+    const yaml = continueDev.snippets.unix.find((snippet) => snippet.language === 'yaml')!;
     expect(yaml.label).toMatch(/not yet run against a real install/);
+    expect(continueDev.status).not.toBe('verified');
   });
 
   it('names the package that provides the .NET function-invocation builder', () => {

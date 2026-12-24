@@ -61,7 +61,7 @@ No system Node install is required: release builds bundle their own Node 26 runt
 
 ## Status
 
-Pre-1.0: expect breaking changes. The published stable release is **[0.9.2](https://github.com/joelst/flint/releases/tag/v0.9.2)**. **0.9.0** was the first stable channel release (0.8.0 was skipped), after the 0.7.0 evaluation prerelease. **0.10.0** is the next release from this tree and is not published yet. [Installers and release notes](https://github.com/joelst/flint/releases).
+Pre-1.0: expect breaking changes. The published stable release is **[0.10.0](https://github.com/joelst/flint/releases/tag/v0.10.0)**. This tree is versioned **0.11.0**; its SDK/BYOM release remains subject to the qualification gates in [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md). [Installers and release notes](https://github.com/joelst/flint/releases).
 
 - Windows installers carry a **public-trust Authenticode signature** issued through Azure Trusted Signing, so they validate against the Microsoft-managed root on any machine — no certificate to install and no "unknown publisher" prompt. Bundles ship the Foundry native cores and a pinned Node 26 runtime, verified in CI.
 - macOS builds are **unsigned** (no Apple Developer account) — install with the one-liner below, not the DMG, or Gatekeeper will call the app "damaged".
@@ -107,6 +107,15 @@ Regenerate either platform with `node scripts/capture-screenshots.mjs` — see
 | Windows | ![Flint model selection on Windows (dark)](images/flint-model-selection-dark.png) | ![Flint model selection on Windows (light)](images/flint-model-selection-light.png) |
 | macOS | ![Flint model selection on macOS (dark)](images/flint-macos-model-selection-dark.png) | ![Flint model selection on macOS (light)](images/flint-macos-model-selection-light.png) |
 
+Windows model details and folder guidance, captured from the extracted 0.11.0
+MSI payload. The decision model is not downloaded, so **Try it** is correctly
+disabled; these images do not demonstrate ranking or decision inference.
+
+| View | Dark | Light |
+|---|---|---|
+| Experimental Try it | ![Windows decision model details (dark)](images/flint-model-try-it-dark.png) | ![Windows decision model details (light)](images/flint-model-try-it-light.png) |
+| ONNX folder guidance | ![Windows ONNX folder guidance (dark)](images/flint-byom-guidance-dark.png) | ![Windows ONNX folder guidance (light)](images/flint-byom-guidance-light.png) |
+
 ### Monitor
 
 | Platform | Dark | Light |
@@ -122,6 +131,9 @@ Regenerate either platform with `node scripts/capture-screenshots.mjs` — see
 | macOS | ![Diagnostics on macOS (dark)](images/flint-macos-diagnostics-page-dark.png) | ![Diagnostics on macOS (light)](images/flint-macos-diagnostics-page-light.png) |
 
 ### Integrations
+
+Continue's current YAML recipe is unrun (Community-reported); the macOS captures
+below retain an older Verified badge.
 
 | Platform | Dark | Light |
 |---|---|---|
@@ -166,7 +178,7 @@ Regenerate either platform with `node scripts/capture-screenshots.mjs` — see
 
 ### Use a release build
 
-1. Install the latest full release from [GitHub Releases](https://github.com/joelst/flint/releases). That release is 0.9.2. Drafts and prereleases, including the unpublished 0.10.0 draft, are not what the in-app updater offers.
+1. Install the latest full release from [GitHub Releases](https://github.com/joelst/flint/releases). That release is 0.10.0. Drafts and prereleases are not what the in-app updater offers.
    - **macOS**: builds are unsigned, so a browser-downloaded DMG is blocked by Gatekeeper as "damaged". Install with:
 
      ```bash

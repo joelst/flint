@@ -69,18 +69,77 @@ export function structuredValueError (value, name, depth = 0, seen = new Set()) 
  */
 function structuredSizeError (parts, label) {
   let total = 0;
+  const oversized = {};
+  /** @param {number} size */
+  const charge = (size) => {
+    total += size;
+    if (total > STRUCTURED_MAX_JSON_CHARS) throw oversized;
+  };
+  /** @param {string} value */
+  const chargeString = (value) => {
+    // Escaping can only increase the length. Never serialize an already oversized string.
+    if (value.length + 2 > STRUCTURED_MAX_JSON_CHARS - total) throw oversized;
+    charge(JSON.stringify(value).length);
+  };
+  /** @param {any} value @returns {Generator<[string, any]>} */
+  function * items (value) {
+    if (Array.isArray(value)) {
+      for (let index = 0; index < value.length; index += 1) yield [String(index), value[index]];
+    } else {
+      for (const key in value) {
+        if (Object.hasOwn(value, key)) yield [key, value[key]];
+      }
+    }
+  }
   for (const part of parts) {
     if (part === undefined) continue;
     try {
-      total += JSON.stringify(part).length;
-    } catch {
+      // Iterate lazily: Object.entries and a full stringify both materialize an oversized
+      // value before discovering its size. An explicit stack also preserves serializable
+      // extra fields deeper than the structured fields' separate depth limit.
+      const ancestors = new Set();
+      /** @type {Array<[string, any]>} */
+      const root = [['', part]];
+      /** @type {Array<{ iterator: Iterator<[string, any]>, root?: boolean, count: number, value?: any, array?: boolean }>} */
+      const stack = [{ iterator: root[Symbol.iterator](), root: true, count: 0 }];
+      while (stack.length) {
+        const frame = stack[stack.length - 1];
+        const next = frame.iterator.next();
+        if (next.done) {
+          ancestors.delete(frame.value);
+          stack.pop();
+          continue;
+        }
+        let [key, value] = next.value;
+        if (value && typeof value.toJSON === 'function') value = value.toJSON(key);
+        if (value instanceof Number || value instanceof String || value instanceof Boolean) value = value.valueOf();
+        const type = typeof value;
+        const omitted = type === 'undefined' || type === 'function' || type === 'symbol';
+        if (omitted && !frame.array) continue;
+        if (!frame.root) {
+          if (frame.count++) charge(1);
+          if (!frame.array) {
+            chargeString(key);
+            charge(1);
+          }
+        }
+        if (type === 'string') chargeString(value);
+        else if (value === null || omitted) charge(4);
+        else if (type === 'object') {
+          if (ancestors.has(value)) throw new TypeError('Cyclic JSON');
+          ancestors.add(value);
+          charge(2);
+          stack.push({ iterator: items(value), value, array: Array.isArray(value), count: 0 });
+        }
+        else charge(JSON.stringify(value).length);
+      }
+    } catch (error) {
+      if (error === oversized) return `${label} is larger than ${STRUCTURED_MAX_JSON_CHARS} characters of JSON`;
       // Serialising a value nested thousands of levels deep overflows the stack.
       return `${label} is nested too deeply`;
     }
   }
-  return total > STRUCTURED_MAX_JSON_CHARS
-    ? `${label} is larger than ${STRUCTURED_MAX_JSON_CHARS} characters of JSON`
-    : null;
+  return null;
 }
 
 /**
@@ -119,10 +178,10 @@ export function rankingPayloadError (payload) {
     }
   }
   if (payload.context !== undefined) {
-    const error = structuredValueError(payload.context, 'context');
-    if (error) return error;
     const sizeError = structuredSizeError([payload.context], 'context');
     if (sizeError) return sizeError;
+    const error = structuredValueError(payload.context, 'context');
+    if (error) return error;
   }
   return temperatureError(payload.temperature, false);
 }
@@ -133,10 +192,13 @@ export function rankingPayloadError (payload) {
  */
 export function decisionPayloadError (payload) {
   const questions = payload?.questions;
-  if (!isPlainObject(questions) || Object.keys(questions).length === 0) {
+  if (!isPlainObject(questions)) {
     return 'questions must be a non-empty object';
   }
+  const sizeError = structuredSizeError([questions, payload.state], 'questions and state');
+  if (sizeError) return sizeError;
   const ids = Object.keys(questions);
+  if (ids.length === 0) return 'questions must be a non-empty object';
   if (ids.length > DECISION_MAX_QUESTIONS) return `questions accepts at most ${DECISION_MAX_QUESTIONS} entries`;
   for (const id of ids) {
     const question = questions[id];
@@ -171,8 +233,6 @@ export function decisionPayloadError (payload) {
     const error = structuredValueError(payload.state, 'state');
     if (error) return error;
   }
-  const sizeError = structuredSizeError([payload.questions, payload.state], 'questions and state');
-  if (sizeError) return sizeError;
   return temperatureError(payload.temperature, true);
 }
 

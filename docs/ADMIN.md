@@ -155,7 +155,7 @@ Delete those directories only if you intend to drop local models and chat histor
 
 ## Updater
 
-The in-app updater follows GitHub `releases/latest`. **Prereleases are skipped** and must be installed by hand. The current published stable release is **0.11.0**. **1.0.0** is a later stable after the qualification gates are complete.
+The in-app updater follows GitHub `releases/latest`. **Prereleases are skipped** and must be installed by hand. The current published stable release is **0.10.0**; the tree's **0.11.0** version is not a published release. **1.0.0** is a later stable after the qualification gates are complete.
 
 Checking for updates is always manual (**Settings → About → Check**); Flint does not poll for updates automatically and shows no update-available banner elsewhere in the app. When an update is available, About offers two paths: **Install** it in place (visible download progress, then **Restart to update** or **Later**), or **View release** to open the GitHub release page and download/install it yourself.
 

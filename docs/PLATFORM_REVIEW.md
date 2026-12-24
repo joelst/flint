@@ -59,7 +59,8 @@ Revisit when a user has a registry to test against. See [BACKLOG.md](./BACKLOG.m
 
 ## Dependencies
 
-No audit result is recorded here: `npm audit` could not reach its advisory endpoint when this was written, and CI does not run it. Position per item:
+`npm audit` reports zero advisories for the current lockfile. CI does not run the
+audit, and a clean advisory report is not a native-runtime qualification. Position per item:
 
 | Item | Position |
 |---|---|
@@ -214,10 +215,10 @@ The Integrations view carries a recipe for each entry. `verified` means exercise
 Flint's endpoint; `community` means a documented, untested configuration; `research-needed`
 means the shape is known but unconfirmed.
 
-- **Verified:** OpenAI SDK (generic), and Continue.dev for chat completions with the
-  older `config.json` (the current-schema `config.yaml` snippet has not been run).
+- **Verified:** OpenAI SDK (generic).
 - **Community:** GitHub Copilot (VS Code), OpenClaw, curl/PowerShell smoke test, .NET
-  Microsoft.Extensions.AI, Open WebUI, Aider, LangChain (Python), LiteLLM proxy.
+  Microsoft.Extensions.AI, Open WebUI, Aider, LangChain (Python), LiteLLM proxy,
+  Continue.dev (current YAML unrun; older JSON chat evidence is retained in its notes).
 - **Research needed:** OpenCode, Codex CLI, Cline, Zed, Hermes Agent, Droid, Pi, and other
   desktop chat clients (Jan, AnythingLLM, Msty).
 

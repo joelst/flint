@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
+import { Worker } from 'node:worker_threads';
 import { createGateway, classifyGatewayRoute, respondBuffered } from './gateway.js';
 
 /** @type {{ server: http.Server, port: number, loaded: Set<string>, hits: any[] }} */
@@ -89,18 +90,26 @@ function defaultHandler (req, res, body, state) {
 }
 
 async function startGateway (opts = {}) {
-  const gw = createGateway({
-    publicPort: 0,
-    bindAddress: '127.0.0.1',
-    upstreamPort: upstream.port,
-    // async on purpose: the real resolver reads the catalog, and a sync stub would hide a
-    // missing await in the gateway.
-    resolve: async id => (id ? { alias: id, variantId: null } : null),
-    load: async () => {},
-    ...opts,
-  });
+  const createServer = vi.spyOn(http, 'createServer');
+  let gw;
+  let server;
+  try {
+    gw = createGateway({
+      publicPort: 0,
+      bindAddress: '127.0.0.1',
+      upstreamPort: upstream.port,
+      // async on purpose: the real resolver reads the catalog, and a sync stub would hide a
+      // missing await in the gateway.
+      resolve: async id => (id ? { alias: id, variantId: null } : null),
+      load: async () => {},
+      ...opts,
+    });
+    server = createServer.mock.results[0].value;
+  } finally {
+    createServer.mockRestore();
+  }
   await gw.start();
-  return gw;
+  return Object.assign(gw, { server });
 }
 
 async function request (port, path, { method = 'GET', body, headers = {} } = {}) {
@@ -2556,6 +2565,122 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
   );
   const knownModel = async (id: string) => (id === MODEL ? { alias: MODEL, variantId: null } : null);
 
+  it.each(['/v1/rank', '/v1/systemone'])('parses a small %s body once before lookup', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    gateway = await startGateway({ resolve: knownModel, getLoadedModel: async () => VARIANT });
+    const payload = validBody(path, { extra: 'x'.repeat(1024) });
+    const body = JSON.stringify(payload);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const res = await post(path, body);
+      expect(res.status).toBe(200);
+      expect(parse.mock.calls.filter(([text]) => text === body)).toHaveLength(1);
+      expect(JSON.parse(upstream.state.hits[0].body)).toEqual({ ...payload, model: VARIANT });
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('validates oversized %s structured data off-thread before any lookup or lease', async (path) => {
+    await startRouterUpstream();
+    const resolve = vi.fn(knownModel);
+    const load = vi.fn(async () => VARIANT);
+    const onActivity = vi.fn();
+    gateway = await startGateway({ resolve, load, onActivity });
+    const payload = validBody(path, { [path === '/v1/rank' ? 'context' : 'state']: Array(100_000).fill(0) });
+    const body = JSON.stringify(payload);
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      const res = await post(path, body);
+      expect(res.status).toBe(400);
+      expect(JSON.parse(res.body).error.message).toMatch(/larger than 65536/);
+      expect(parse.mock.calls.filter(([text]) => text === body)).toHaveLength(0);
+      expect(resolve).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+      expect(onActivity).not.toHaveBeenCalled();
+      expect(upstream.state.hits).toHaveLength(0);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each(['/v1/rank', '/v1/systemone'])('keeps large valid %s requests, whitespace and duplicate fields under the existing body cap', async (path) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    gateway = await startGateway({ resolve: knownModel, getLoadedModel: async () => VARIANT });
+    const payload = validBody(path, { extra: 'x'.repeat(1024 * 1024) });
+    const field = path === '/v1/rank' ? 'context' : 'state';
+    const body = `{"${field}":[${'0,'.repeat(50_000)}0],${JSON.stringify(payload).slice(1, -1)},"${field}":null${' '.repeat(100_000)}}`;
+    const parse = vi.spyOn(JSON, 'parse');
+    try {
+      expect((await post(path, body)).status).toBe(200);
+      expect(parse.mock.calls.filter(([text]) => text === body)).toHaveLength(0);
+      expect(JSON.parse(upstream.state.hits[0].body)).toEqual({ ...payload, [field]: null, model: VARIANT });
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it.each([
+    ['/v1/rank', true], ['/v1/systemone', true],
+    ['/v1/rank', false], ['/v1/systemone', false],
+  ])('serializes large %s validation and skips only disconnected queued clients (disconnect=%s)', async (path, disconnect) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const held = Promise.withResolvers<void>();
+    const secondQueued = Promise.withResolvers<void>();
+    let release!: () => void;
+    let workers = 0;
+    const observed = new Set<Worker>();
+    const once = Worker.prototype.once;
+    let heldWorker;
+    const exit = vi.spyOn(Worker.prototype, 'once').mockImplementation(function (event, listener) {
+      if (event === 'exit' && !observed.has(this)) {
+        observed.add(this);
+        workers += 1;
+        if (!heldWorker) {
+          heldWorker = this;
+          return once.call(this, event, (...args) => {
+            release = () => listener(...args);
+            held.resolve();
+          });
+        }
+      }
+      return once.call(this, event, listener);
+    });
+    let queued = 0;
+    try {
+      gateway = await startGateway({
+        resolve: knownModel,
+        getLoadedModel: async () => VARIANT,
+        log: (_level, message) => {
+          if (message === `Gateway validation queued: ${path}` && ++queued === 2) secondQueued.resolve();
+        },
+      });
+      const payload = validBody(path, { extra: 'x'.repeat(100_000) });
+      const first = post(path, payload);
+      await held.promise;
+      const second = abortableRequest(path, payload, disconnect);
+      await secondQueued.promise;
+      const incoming = await second.received;
+      expect(incoming.readableFlowing).not.toBe(true);
+      expect(incoming.listenerCount('data')).toBe(0);
+      expect(workers).toBe(1);
+      if (disconnect) await second.abort();
+      release();
+      expect((await first).status).toBe(200);
+      if (!disconnect) expect((await second.settled).status).toBe(200);
+      // This response is also a barrier behind the possibly abandoned queue entry.
+      expect((await post(path, payload)).status).toBe(200);
+      expect(workers).toBe(disconnect ? 2 : 3);
+      expect(upstream.state.hits).toHaveLength(disconnect ? 2 : 3);
+    } finally {
+      release?.();
+      exit.mockRestore();
+    }
+  });
+
   // Foundry 2.5.0 loads a cached model by alias on these two routes by itself (probed live),
   // outside Flint's pool, so the gateway settles residency before forwarding.
   it.each(['/v1/rank', '/v1/systemone'])('loads a cached model through the owner before forwarding %s, under its variant id', async (path) => {
@@ -2897,23 +3022,135 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
   });
 
   // Sends a request, hands back the pieces needed to drop the connection at a chosen moment.
-  function abortableRequest (path: string, payload: unknown) {
+  function abortableRequest (path: string, payload: unknown, partial = false) {
     const body = JSON.stringify(payload);
-    const settled = new Promise<void>((resolve) => {
-      const req = http.request({
-        host: '127.0.0.1', port: gateway.publicPort, path, method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
-      }, (res) => { res.resume(); res.on('end', resolve); });
-      req.on('error', () => resolve());
-      req.end(body);
-      abortableRequest.current = req;
+    const id = String(++abortableRequest.nextId);
+    let req!: http.ClientRequest;
+    const received = Promise.withResolvers<http.IncomingMessage>();
+    const closed = new Promise<void>((resolve) => {
+      const observe = (incoming, response) => {
+        if (incoming.headers['x-test-client'] !== id) return;
+        gateway.server.off('request', observe);
+        received.resolve(incoming);
+        response.once('close', resolve);
+      };
+      gateway.server.on('request', observe);
     });
-    return { settled, abort: () => abortableRequest.current.destroy() };
+    const settled = new Promise<{ status: number } | undefined>((resolve) => {
+      req = http.request({
+        host: '127.0.0.1', port: gateway.publicPort, path, method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), 'x-test-client': id },
+      }, (res) => { res.resume(); res.on('end', () => resolve({ status: res.statusCode })); });
+      req.on('error', () => resolve());
+      if (partial) req.write(body.slice(0, 1024));
+      else req.end(body);
+    });
+    return {
+      settled, received: received.promise,
+      abort: async () => {
+        // A FIN can sit behind unread upload bytes under backpressure. Reset the connection
+        // so the server observes this cancellation without consuming the queued body.
+        req.socket?.resetAndDestroy();
+        req.destroy();
+        await settled;
+        await closed;
+      },
+    };
   }
-  abortableRequest.current = null as any;
+  abortableRequest.nextId = 0;
+
+  it('discards a running validation result after its client disconnects, before any lookup or lease', async () => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    const resolve = vi.fn(knownModel);
+    const load = vi.fn(async () => VARIANT);
+    const onActivity = vi.fn();
+    const held = Promise.withResolvers<void>();
+    let release!: () => void;
+    const once = Worker.prototype.once;
+    const exit = vi.spyOn(Worker.prototype, 'once').mockImplementation(function (event, listener) {
+      if (event === 'exit') {
+        return once.call(this, event, (...args) => {
+          release = () => listener(...args);
+          held.resolve();
+        });
+      }
+      return once.call(this, event, listener);
+    });
+    try {
+      gateway = await startGateway({ resolve, load, onActivity, getLoadedModel: async () => VARIANT });
+      const client = abortableRequest('/v1/rank', validBody('/v1/rank', { model: 'aborted', extra: 'x'.repeat(100_000) }));
+      await held.promise;
+      await client.abort();
+      release();
+      expect((await post('/v1/rank', validBody('/v1/rank'))).status).toBe(200);
+      expect(resolve.mock.calls).toEqual([[MODEL, expect.any(Function)]]);
+      expect(load).not.toHaveBeenCalled();
+      expect(onActivity.mock.calls.some(([model]) => model === 'aborted')).toBe(false);
+      expect(upstream.state.hits).toHaveLength(1);
+    } finally {
+      release?.();
+      exit.mockRestore();
+    }
+  });
+
+  it.each([
+    ['/v1/rank', false], ['/v1/systemone', false],
+    ['/v1/rank', true], ['/v1/systemone', true],
+  ])('recovers the %s validation queue after a worker exits without a result (error=%s)', async (path, error) => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    gateway = await startGateway({ resolve: knownModel, getLoadedModel: async () => VARIANT });
+    const kill = (worker: Worker) => {
+      if (error) worker.emit('error', new Error('test worker failure'));
+      void worker.terminate();
+    };
+    process.once('worker', kill);
+    const payload = validBody(path, { extra: 'x'.repeat(100_000) });
+    try {
+      expect((await post(path, payload)).status).toBe(502);
+      expect(upstream.state.hits).toHaveLength(0);
+      expect((await post(path, payload)).status).toBe(200);
+      expect(upstream.state.hits).toHaveLength(1);
+    } finally {
+      process.off('worker', kill);
+    }
+  });
+
+  it('joins active validation on forced shutdown without looking up or forwarding its request', async () => {
+    await startRouterUpstream();
+    const resolve = vi.fn(knownModel);
+    const load = vi.fn(async () => VARIANT);
+    const onActivity = vi.fn();
+    gateway = await startGateway({ resolve, load, onActivity });
+    const started = Promise.withResolvers<Worker>();
+    process.once('worker', started.resolve);
+    const client = abortableRequest('/v1/rank', validBody('/v1/rank', { extra: 'x'.repeat(100_000) }));
+    try {
+      const worker = await started.promise;
+      const exited = vi.fn();
+      worker.once('exit', exited);
+      const terminate = vi.spyOn(worker, 'terminate');
+      try {
+        await gateway.stop();
+        expect(terminate).toHaveBeenCalledOnce();
+        expect(exited).toHaveBeenCalledOnce();
+      } finally {
+        terminate.mockRestore();
+      }
+      await client.settled;
+      expect(resolve).not.toHaveBeenCalled();
+      expect(load).not.toHaveBeenCalled();
+      expect(onActivity).not.toHaveBeenCalled();
+      expect(upstream.state.hits).toHaveLength(0);
+    } finally {
+      process.off('worker', started.resolve);
+    }
+  });
 
   it.each(['/v1/rank', '/v1/systemone'])('forwards nothing for %s when the client disconnects while the model is loading', async (path) => {
     await startRouterUpstream();
+    const completed = Promise.withResolvers<void>();
     const events: Array<[string, string]> = [];
     let releaseLoad!: (id: string) => void;
     let loadStarted!: () => void;
@@ -2926,15 +3163,14 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
         loadStarted();
       }),
       onActivity: (model, phase) => { events.push([model, phase]); },
+      onAccess: completed.resolve,
     });
     const client = abortableRequest(path, validBody(path));
     await started;
-    client.abort();
-    await client.settled;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.abort();
     upstream.state.loaded.add(VARIANT);
     releaseLoad(VARIANT);
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await completed.promise;
     expect(upstream.state.hits).toHaveLength(0);
     // The lease stays on the name the client sent: it never moves to the variant that loaded.
     expect(events).toEqual([[MODEL, 'start'], [MODEL, 'end']]);
@@ -2942,29 +3178,34 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
 
   it.each(['/v1/rank', '/v1/systemone'])('tells the owner for %s whether any client still waits, so it can stop queuing on its own locks', async (path) => {
     await startRouterUpstream();
+    const completed = Promise.withResolvers<void>();
+    let releaseLoad!: (id: string) => void;
     let isWanted!: () => boolean;
     let loadStarted!: () => void;
     const started = new Promise<void>((resolve) => { loadStarted = resolve; });
     gateway = await startGateway({
       resolve: knownModel,
       getLoadedModel: async () => null,
-      load: (_alias, _variantId, options) => new Promise<string>(() => {
+      load: (_alias, _variantId, options) => new Promise<string>((resolve) => {
+        releaseLoad = resolve;
         isWanted = options?.isWanted;
         loadStarted();
       }),
+      onAccess: completed.resolve,
     });
     const client = abortableRequest(path, validBody(path));
     await started;
     expect(typeof isWanted).toBe('function');
     expect(isWanted()).toBe(true);
-    client.abort();
-    await client.settled;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.abort();
     expect(isWanted()).toBe(false);
+    releaseLoad(VARIANT);
+    await completed.promise;
   });
 
   it.each(['/v1/rank', '/v1/systemone'])('answers nobody and logs no failure when %s loses its client and the load then fails', async (path) => {
     await startRouterUpstream();
+    const completed = Promise.withResolvers<void>();
     let rejectLoad!: (error: Error) => void;
     let loadStarted!: () => void;
     const started = new Promise<void>((resolve) => { loadStarted = resolve; });
@@ -2974,20 +3215,20 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       resolve: knownModel,
       getLoadedModel: async () => null,
       load: () => new Promise<string>((_resolve, reject) => { rejectLoad = reject; loadStarted(); }),
+      onAccess: completed.resolve,
     });
     const client = abortableRequest(path, validBody(path));
     await started;
-    client.abort();
-    await client.settled;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.abort();
     rejectLoad(new Error('out of memory'));
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await completed.promise;
     expect(log.mock.calls.filter(([level]) => level === 'warn')).toEqual([]);
     expect(upstream.state.hits).toHaveLength(0);
   });
 
   it('starts no load when the client disconnects while the model is being looked up', async () => {
     await startRouterUpstream();
+    const completed = Promise.withResolvers<void>();
     let releaseLookup!: () => void;
     let lookupStarted!: () => void;
     const started = new Promise<void>((resolve) => { lookupStarted = resolve; });
@@ -3000,14 +3241,13 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       }),
       getLoadedModel,
       load,
+      onAccess: completed.resolve,
     });
     const client = abortableRequest('/v1/rank', validBody('/v1/rank'));
     await started;
-    client.abort();
-    await client.settled;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.abort();
     releaseLookup();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await completed.promise;
     // It stops at the lookup: no residency check either.
     expect(getLoadedModel).not.toHaveBeenCalled();
     expect(load).not.toHaveBeenCalled();
@@ -3016,6 +3256,7 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
 
   it('starts no load when the client disconnects while residency is being checked', async () => {
     await startRouterUpstream();
+    const completed = Promise.withResolvers<void>();
     let releaseCheck!: () => void;
     let checkStarted!: () => void;
     const started = new Promise<void>((resolve) => { checkStarted = resolve; });
@@ -3027,14 +3268,13 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
         releaseCheck = () => resolve(null);
       }),
       load,
+      onAccess: completed.resolve,
     });
     const client = abortableRequest('/v1/rank', validBody('/v1/rank'));
     await started;
-    client.abort();
-    await client.settled;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.abort();
     releaseCheck();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await completed.promise;
     expect(load).not.toHaveBeenCalled();
     expect(upstream.state.hits).toHaveLength(0);
   });
@@ -3073,6 +3313,7 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
 
   it.each(['/v1/rank', '/v1/systemone'])('forwards nothing for %s when the client disconnects while a resident model is confirmed', async (path) => {
     await startRouterUpstream();
+    const completed = Promise.withResolvers<void>();
     upstream.state.loaded.add(VARIANT);
     let releaseCheck!: () => void;
     let checkStarted!: () => void;
@@ -3089,14 +3330,13 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
           releaseCheck = () => resolve(VARIANT);
         })),
       onActivity: (model, phase) => { events.push([model, phase]); },
+      onAccess: completed.resolve,
     });
     const client = abortableRequest(path, validBody(path));
     await started;
-    client.abort();
-    await client.settled;
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await client.abort();
     releaseCheck();
-    await new Promise(resolve => setTimeout(resolve, 100));
+    await completed.promise;
     expect(upstream.state.hits).toHaveLength(0);
     // The request stops at the residency check: it never moves its lease to the loaded variant.
     expect(events).toEqual([[MODEL, 'start'], [MODEL, 'end']]);
@@ -3193,34 +3433,39 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
           : null
     );
 
-    // Resolves once a request for `alias` has finished its residency check and is about to
-    // queue its load, so a test does not guess how long that takes.
-    function whenQueueing (alias: string) {
+    // Queue/join logs are emitted after registration, not just before an awaited check.
+    function observeQueue (alias: string) {
       let seen = 0;
       const waiting: Array<{ count: number, reached: () => void }> = [];
-      const getLoadedModel = async (name: string) => {
-        if (name === alias) {
+      const completed = Promise.withResolvers<void>();
+      const log = (_level: string, message: string) => {
+        if (message === `Gateway autoload queued: ${alias}` || message === `Gateway autoload joined: ${alias}`) {
           seen += 1;
           for (const entry of waiting) if (entry.count === seen) entry.reached();
         }
-        return null;
       };
       const queued = (count = 1) => new Promise<void>((resolve) => {
         if (seen >= count) resolve(); else waiting.push({ count, reached: resolve });
-      }).then(() => new Promise(resolve => setImmediate(resolve)));
-      return { getLoadedModel, queued };
+      });
+      return {
+        log, queued,
+        onAccess: (entry) => { if (entry.modelAlias === alias) completed.resolve(); },
+        completed: completed.promise,
+      };
     }
 
-    it('does not load a queued model whose only client disconnected while another model loaded', async () => {
+    it.each(['/v1/rank', '/v1/systemone'])('does not load a queued model for %s whose only client disconnected while another model loaded', async (path) => {
       await startRouterUpstream();
       const loads: string[] = [];
       let releaseFirst!: (id: string) => void;
       let firstStarted!: () => void;
       const started = new Promise<void>((resolve) => { firstStarted = resolve; });
-      const queueing = whenQueueing(OTHER);
+      const queueing = observeQueue(OTHER);
       gateway = await startGateway({
+        log: queueing.log,
+        onAccess: queueing.onAccess,
         resolve: twoModels,
-        getLoadedModel: queueing.getLoadedModel,
+        getLoadedModel: async () => null,
         load: (alias) => {
           loads.push(alias);
           if (alias === MODEL) {
@@ -3230,31 +3475,31 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
           return Promise.resolve(OTHER_VARIANT);
         },
       });
-      const first = post('/v1/systemone', validBody('/v1/systemone'));
+      const first = post(path, validBody(path));
       await started;
-      const second = abortableRequest('/v1/systemone', validBody('/v1/systemone', { model: OTHER }));
+      const second = abortableRequest(path, validBody(path, { model: OTHER }));
       await queueing.queued();
-      second.abort();
-      await second.settled;
-      // The gateway learns of the closed connection from the socket, which has no hook to wait on.
-      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(loads).toEqual([MODEL]);
+      await second.abort();
       upstream.state.loaded.add(VARIANT);
       releaseFirst(VARIANT);
       expect((await first).status).toBe(200);
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await queueing.completed;
       expect(loads).toEqual([MODEL]);
+      expect(upstream.state.hits).toHaveLength(1);
     });
 
-    it('still loads a queued model once for a client that joined it while it waited, after the first one disconnected', async () => {
+    it.each(['/v1/rank', '/v1/systemone'])('still loads a queued model for %s once for a client that joined it while it waited, after the first one disconnected', async (path) => {
       await startRouterUpstream();
       const loads: string[] = [];
       let releaseFirst!: (id: string) => void;
       let firstStarted!: () => void;
       const started = new Promise<void>((resolve) => { firstStarted = resolve; });
-      const queueing = whenQueueing(OTHER);
+      const queueing = observeQueue(OTHER);
       gateway = await startGateway({
+        log: queueing.log,
         resolve: twoModels,
-        getLoadedModel: queueing.getLoadedModel,
+        getLoadedModel: async () => null,
         load: (alias) => {
           loads.push(alias);
           if (alias === MODEL) {
@@ -3264,16 +3509,14 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
           return Promise.resolve(OTHER_VARIANT);
         },
       });
-      const first = post('/v1/systemone', validBody('/v1/systemone'));
+      const first = post(path, validBody(path));
       await started;
-      const leaving = abortableRequest('/v1/systemone', validBody('/v1/systemone', { model: OTHER }));
+      const leaving = abortableRequest(path, validBody(path, { model: OTHER }));
       await queueing.queued(1);
-      const joining = post('/v1/systemone', validBody('/v1/systemone', { model: OTHER }));
+      const joining = post(path, validBody(path, { model: OTHER }));
       await queueing.queued(2);
-      leaving.abort();
-      await leaving.settled;
-      // Let the gateway notice the closed connection before the queue moves on.
-      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(loads).toEqual([MODEL]);
+      await leaving.abort();
       upstream.state.loaded.add(VARIANT);
       releaseFirst(VARIANT);
       expect((await first).status).toBe(200);
@@ -3281,27 +3524,27 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       expect(loads).toEqual([MODEL, OTHER]);
     });
 
-    it('still loads a shared model once for a client that stays when another one disconnects', async () => {
+    it.each(['/v1/rank', '/v1/systemone'])('still loads a shared model for %s once for a client that stays when another one disconnects', async (path) => {
       await startRouterUpstream();
       const loads: string[] = [];
       let releaseLoad!: (id: string) => void;
       let loadStarted!: () => void;
       const started = new Promise<void>((resolve) => { loadStarted = resolve; });
-      const queueing = whenQueueing(MODEL);
+      const queueing = observeQueue(MODEL);
       gateway = await startGateway({
+        log: queueing.log,
         resolve: knownModel,
-        getLoadedModel: queueing.getLoadedModel,
+        getLoadedModel: async () => null,
         load: (alias) => {
           loads.push(alias);
           return new Promise<string>((resolve) => { releaseLoad = resolve; loadStarted(); });
         },
       });
-      const leaving = abortableRequest('/v1/systemone', validBody('/v1/systemone'));
+      const leaving = abortableRequest(path, validBody(path));
       await started;
-      const staying = post('/v1/systemone', validBody('/v1/systemone'));
+      const staying = post(path, validBody(path));
       await queueing.queued(2);
-      leaving.abort();
-      await leaving.settled;
+      await leaving.abort();
       upstream.state.loaded.add(VARIANT);
       releaseLoad(VARIANT);
       expect((await staying).status).toBe(200);

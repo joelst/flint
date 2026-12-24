@@ -69,7 +69,7 @@ export function isEmbeddingModel (options) {
 }
 
 /** Session tasks Foundry Local accepts on a local registration. `coding` is the text-only chat task, and SDK 2.4.0 still accepts it. */
-export const LOCAL_MODEL_TASK = /** @type {const} */ ({
+const LOCAL_MODEL_TASK = /** @type {const} */ ({
   chat: 'chat-completion',
   vision: 'vision-language-chat',
   embeddings: 'embeddings',
@@ -185,7 +185,7 @@ export function isInsideRoot (cacheRoot, candidate) {
  * @param {string[]} files
  * @returns {'onnx-genai'|'gguf'|'hf-checkpoint'|'plain-onnx'|'unknown'}
  */
-export function classifyModelSource (files) {
+function classifyModelSource (files) {
   const names = (Array.isArray(files) ? files : []).map(f => path.basename(String(f)).toLowerCase());
   // GGUF wins over the marker: Foundry Local cannot load it however the folder is labeled.
   if (names.some(n => n.endsWith('.gguf'))) return 'gguf';
@@ -203,7 +203,7 @@ export function classifyModelSource (files) {
  * @param {ReturnType<typeof classifyModelSource>} kind
  * @returns {string[]}
  */
-export function conversionHints (kind) {
+function conversionHints (kind) {
   switch (kind) {
     case 'gguf':
       return [
@@ -325,7 +325,6 @@ export function validateModelFolder (input) {
       promptTemplate: template ? { ...template } : null,
       task: embedding ? 'embeddings' : null,
       fileCount: files.length,
-      sourceKind,
     },
     hints: reasons.length > 0 ? conversionHints(sourceKind) : [],
   };

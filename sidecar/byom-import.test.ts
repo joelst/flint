@@ -1,8 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import path from 'node:path';
 import {
-  classifyModelSource,
-  conversionHints,
   validateModelFolder,
   selectPromptTemplate,
   buildInferenceModel,
@@ -69,41 +67,39 @@ describe('validateModelFolder', () => {
   });
 
   it.each([
-    ['a GGUF file', ['model.gguf', 'tokenizer.json'], 'gguf', /llama\.cpp/],
-    ['a safetensors checkpoint', ['model.safetensors', 'config.json', 'tokenizer.json'], 'hf-checkpoint', /onnxruntime_genai\.models\.builder/],
-    ['a sharded PyTorch checkpoint', ['pytorch_model-00001-of-00002.bin', 'config.json'], 'hf-checkpoint', /Hugging Face checkpoint/],
-    ['a plain ONNX export', ['model.onnx', 'config.json', 'tokenizer.json'], 'plain-onnx', /no genai_config\.json/],
-    ['an empty-looking folder', ['README.md'], 'unknown', /Pick the folder/],
-  ])('explains how to proceed for %s', (_label, files, kind, hint) => {
+    ['a GGUF file', ['model.gguf', 'tokenizer.json'], /llama\.cpp/],
+    ['a safetensors checkpoint', ['model.safetensors', 'config.json', 'tokenizer.json'], /onnxruntime_genai\.models\.builder/],
+    ['a sharded PyTorch checkpoint', ['pytorch_model-00001-of-00002.bin', 'config.json'], /Hugging Face checkpoint/],
+    ['a plain ONNX export', ['model.onnx', 'config.json', 'tokenizer.json'], /no genai_config\.json/],
+    ['an empty-looking folder', ['README.md'], /Pick the folder/],
+  ])('explains how to proceed for %s', (_label, files, hint) => {
     const r = validateModelFolder({ files, dirName: 'x', genaiConfig: null });
     expect(r.ok).toBe(false);
-    expect(r.detected.sourceKind).toBe(kind);
     expect(r.hints.join(' ')).toMatch(hint);
   });
 
   it('warns that converting a Hugging Face checkpoint runs untrusted code, and names no unlinked file', () => {
-    const hf = conversionHints('hf-checkpoint').join(' ');
+    const hf = validateModelFolder({ files: ['model.safetensors'] }).hints.join(' ');
     expect(hf).toMatch(/Convert only checkpoints you trust/);
     expect(hf).toMatch(/hf_remote/);
     expect(hf).toMatch(/disposable VM or container/);
-    for (const kind of ['gguf', 'hf-checkpoint', 'plain-onnx', 'unknown'] as const) {
-      expect(conversionHints(kind).join(' ')).not.toMatch(/docs\/BYOM_RECIPES\.md/);
+    for (const files of [['model.gguf'], ['model.safetensors'], ['model.onnx'], []]) {
+      expect(validateModelFolder({ files }).hints.join(' ')).not.toMatch(/docs\/BYOM_RECIPES\.md/);
     }
   });
 
   it('tells a GGUF user to install the gguf package before the builder can read the file', () => {
     // onnxruntime-genai 0.20.0 does not depend on gguf; the builder imports it for a .gguf input.
-    const hint = conversionHints('gguf').join(' ');
+    const hint = validateModelFolder({ files: ['model.gguf'] }).hints.join(' ');
     expect(hint).toMatch(/pip install gguf, then python -m onnxruntime_genai\.models\.builder/);
     expect(hint.indexOf('pip install gguf')).toBeLessThan(hint.indexOf('onnxruntime_genai.models.builder'));
   });
 
   it('classifies by the top-level listing, with GGUF taking precedence over the GenAI marker', () => {
-    expect(classifyModelSource(goodFiles())).toBe('onnx-genai');
-    expect(classifyModelSource(['genai_config.json', 'model.gguf'])).toBe('gguf');
-    expect(classifyModelSource(['sub/model.safetensors'])).toBe('hf-checkpoint');
-    expect(classifyModelSource(undefined as never)).toBe('unknown');
-    expect(conversionHints('onnx-genai')).toEqual([]);
+    expect(validateModelFolder({ files: goodFiles() }).hints).toEqual([]);
+    expect(validateModelFolder({ files: ['genai_config.json', 'model.gguf'] }).hints.join(' ')).toMatch(/llama\.cpp/);
+    expect(validateModelFolder({ files: ['sub/model.safetensors'] }).hints.join(' ')).toMatch(/Hugging Face checkpoint/);
+    expect(validateModelFolder({ files: undefined as never }).hints.join(' ')).toMatch(/Pick the folder/);
   });
 
   it('offers no conversion hints for a GenAI package that merely lacks a tokenizer', () => {

@@ -328,7 +328,7 @@
     type SelfTestReport,
   } from "$lib/endpoint-self-test";
   import { buildEndpointModelClassifier, endpointModelKind } from "$lib/endpoint-model-classification";
-  import { endpointLoadTarget, isKnownUncachedEndpointModel } from "$lib/endpoint-load-target";
+  import { buildKnownUncachedEndpointModelFilter, endpointLoadTarget } from "$lib/endpoint-load-target";
   import { decodeWavPcmYielding, getWavDurationSeconds, yieldToMainThread } from "$lib/audio-pcm-decode";
   import { planSegmentationAsync } from "$lib/audio-segmentation";
   import {
@@ -637,7 +637,7 @@
         disconnectModelId: preferredResidentChatAlias(initialPool, classifyModel),
         // SDK 2.5.0 lists every catalog build, downloaded or not; the gateway only loads
         // downloaded ones, so probing the rest would report refusals as failures.
-        skipModel: (modelId: string) => isKnownUncachedEndpointModel(catalogModels, modelId),
+        skipModel: buildKnownUncachedEndpointModelFilter(catalogModels),
         supportsToolCalling: (modelId: string) =>
           catalogModelForEndpointId(catalogModels, modelId)?.supportsToolCalling ?? null,
         prepareSpeechModel: async (modelId: string) => {
@@ -10495,6 +10495,7 @@ Output only the summary text, no preamble.`;
               {#if modelDetailsAlias}
                 {@const detailModel = state.models.find((m: any) => m.alias === modelDetailsAlias)}
                 {#if detailModel}
+                  {@const tryIt = tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy })}
                   <div
                     class="model-modal-overlay"
                     role="presentation"
@@ -10596,8 +10597,7 @@ Output only the summary text, no preamble.`;
                             macOS note: Apple GPU acceleration depends on CoreML/Metal provider availability in your local runtime.
                           </div>
                         {/if}
-                        {#if tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy }).kind}
-                          {@const tryIt = tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy })}
+                        {#if tryIt.kind}
                           {#key detailModel.alias}
                             <NonGenerativeTryIt
                               kind={tryIt.kind}

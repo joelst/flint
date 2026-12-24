@@ -1,17 +1,17 @@
 // Pure support for the ranking / decision "Try it" panel in the model details dialog.
 // Kept out of the Svelte component so input parsing and availability rules are tested.
 
-import type { DecisionQuestion, DecisionRequest, RankingRequest, RankingResult } from './sdk';
+import type { DecisionRequest, RankingRequest, RankingResult } from './sdk';
 
 export type TryItKind = 'rank' | 'decision';
 
-export interface TryItModel {
+interface TryItModel {
   task?: unknown;
   info?: { task?: unknown } | null;
   isCached?: boolean;
 }
 
-export interface TryItAvailability {
+interface TryItAvailability {
   kind: TryItKind | null;
   /** Why the panel cannot run right now; null means it can. */
   disabledReason: string | null;
@@ -70,14 +70,14 @@ export async function runTryItWithPoolFence<T>(options: {
 }
 
 /** One candidate per non-empty line; surrounding whitespace is dropped. */
-export function parseCandidateLines(text: string): string[] {
+function parseCandidateLines(text: string): string[] {
   return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
-export type JsonParse<T> = { ok: true; value: T } | { ok: false; error: string };
+type JsonParse<T> = { ok: true; value: T } | { ok: false; error: string };
 
 /** Parse an optional JSON field. Blank text means "not provided". */
-export function parseOptionalJson(text: string, label: string): JsonParse<unknown | undefined> {
+function parseOptionalJson(text: string, label: string): JsonParse<unknown | undefined> {
   const trimmed = text.trim();
   if (!trimmed) return { ok: true, value: undefined };
   try {
@@ -118,7 +118,7 @@ export function buildDecisionFromForm(form: {
   return {
     ok: true,
     value: {
-      questions: questions.value as Record<string, DecisionQuestion>,
+      questions: questions.value as DecisionRequest['questions'],
       ...(state.value !== undefined ? { state: state.value as DecisionRequest['state'] } : {}),
     },
   };
@@ -135,7 +135,7 @@ export const DEFAULT_DECISION_QUESTIONS = JSON.stringify(
   2,
 );
 
-export interface RankingRow {
+interface RankingRow {
   rank: number;
   candidate: string;
   /** Percentage with one decimal, from the model's own probability. */

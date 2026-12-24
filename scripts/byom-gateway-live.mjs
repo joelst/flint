@@ -1085,7 +1085,7 @@ async function run(modelPath, {
       let pool;
       do {
         pool = assertReply(await sidecar.send('poolStatus'), 'post-disconnect poolStatus').result;
-        const expectedVariant = activeEviction ? coexistVariant : loaded.variantId;
+        const expectedVariant = switchVariant || (activeEviction ? coexistVariant : loaded.variantId);
         if (pool?.models?.length !== 1 || pool.models[0].variantId !== expectedVariant) {
           throw new Error('The disconnected stream changed model residency.');
         }

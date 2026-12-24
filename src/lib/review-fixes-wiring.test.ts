@@ -210,7 +210,7 @@ describe('review fixes wired into the page', () => {
     // SDK 2.5.0 lists every catalog build; +page.svelte is not type-checked, so a dropped
     // option would turn the self-test into ~90 failed probes with no compiler error.
     const run = slice('endpointSelfTestReport = await runEndpointSelfTest({', 'lastFlintVerified = flintVerifiedFromReport');
-    expect(run).toContain('skipModel: (modelId: string) => isKnownUncachedEndpointModel(catalogModels, modelId)');
+    expect(run).toContain('skipModel: buildKnownUncachedEndpointModelFilter(catalogModels)');
   });
 
   it('classifies chat and accelerator targets with the shared predicates', () => {

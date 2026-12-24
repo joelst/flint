@@ -1,7 +1,7 @@
 # Flint reliability execution plan
 
-**Status:** **0.11.0** is the current published stable release. The next release
-targets SDK 2.5.0 / real-BYOM qualification below. The external
+**Status:** **0.10.0** is the current published stable release. The tree is
+versioned **0.11.0**, with SDK 2.5.0 / real-BYOM qualification below. The external
 Llama 3.2 3B ONNX GenAI model has passed CPU registration, IPC chat, and
 buffered/streaming gateway chat on SDK 2.4.0, both as a metadata-free copy and
 as a metadata-bearing link, with unchanged source hashes and confirmed shutdown.
@@ -49,6 +49,31 @@ source has no `inference_model.json`. Local automated gates, fresh unsigned
 target-specific Windows packaging, bundle verification, and executable runtime
 smoke passed on 2.4.0. These are not installed-app or 2.5.0 qualification.
 Do not publish until the gates below pass on 2.5.0.
+
+**Focused Windows 2.5.0 evidence:** The repository runtime with Node 26.15.1
+served cached Qwen2.5 0.5B CPU and CUDA variants through IPC and buffered/streaming gateway chat,
+including tool calls and follow-up, two concurrent submissions on each path,
+structural-preflight rejection, admission errors and stream cancellation.
+Cancellation emitted no post-acknowledgement deltas, the activity lease drained,
+and subsequent chat succeeded; this does not prove native quiescence. With CUDA
+visibility restricted to physical GPU 1, replacing the CUDA variant with the CPU
+variant left only that CPU build resident and gateway chat remained healthy.
+The loader did not report active-provider identity. The combined tool/switch
+probe checks the post-switch variant when waiting for its final activity drain.
+Separate
+real Llama 3.2 3B copy/restart and link/restart runs rediscovered the registration
+and answered over IPC and buffered/streaming gateway chat. All source hashes
+were unchanged, and each isolated sidecar shut down without forced cleanup.
+The source already contained inference metadata. These are repository-runtime
+checks, not installed-app, updater, rollback, or SDK-downgrade qualification.
+
+The freshly built unsigned 0.11.0 Windows MSI was also administratively
+extracted, without changing the existing installation. Its own Node, sidecar
+and SDK passed the Qwen CUDA chat/tool/cancellation/concurrency/admission matrix
+and CUDA-to-CPU switch, plus a real Llama copy/restart run. Runtime source bytes
+matched the checkout, source model hashes were preserved, and shutdown required
+no force. This qualifies the extracted payload, not installation, signing,
+updater behavior, or rollback.
 
 **Implementation sequence:** The existing model paths move onto exact 2.5.0,
 including the Windows x64 CUDA runtime directory and registering CUDA before
@@ -1013,7 +1038,7 @@ Rubber-duck: this is not a security product. The boundary already exists; 1.0 re
 - Prune unused grants: opener plugin (renderer never imported it); `$RESOURCE` read scope (sidecar paths are native `trusted_runtime_paths`); redundant `core:tray:default` / `core:menu:default` (already in `core:default`). Keep `$RESOURCE` write deny. Comment each survivor.
 - Dedicated `src/lib/security-boundary.test.ts` that fails CI if opener/spawn/kill return, `$RESOURCE` reads return, shell execute is more than `node -v`, IPC allowlists drift, or BYOM `isInsideRoot` accepts a traversal.
 - Cache `runtime/foundry-native-cache` in CI/release. CI runs `npm run ci:deps` (extract packages, restore cache, `npm rebuild`) so the SDK `skipIfPresent` installer sees the cores. There is no root `preinstall` restore; that hook cannot run before the SDK installer.
-- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; published 0.11.0 carries the previous pin.
+- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; the tree's `0.11.0` version is not yet a published release.
 
 ### Wave 2 — Native lifecycle and conversation integrity
 
@@ -1048,7 +1073,7 @@ completion or cancellation is established.
 
 - Diagnostics **Test local endpoint** checks envelope, chat round-trip, stream `[DONE]`, usage (blocked if absent), disconnect abort, and tool_calls (pass or explicit not-verified). Catalog `supportsToolCalling: false` skips the tools prompt.
 - Model details show **Flint-verified** from the last self-test in this session, distinct from catalog declarations.
-- Continue/Cline/OpenClaw: do not invent version pins. Continue stays `verified` with “version not pinned”; Cline remains Unverified; OpenClaw remains community until a recorded dogfood.
+- Continue/Cline/OpenClaw: do not invent version pins. Continue's card is Community-reported while its leading YAML recipe is unrun; the older JSON chat evidence remains in its notes. Cline remains Unverified; OpenClaw remains community until a recorded dogfood.
 
 ### Wave 6 — Operator docs and UX qualification
 

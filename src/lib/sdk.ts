@@ -3,6 +3,12 @@ import { isPoolEntryResident, retainKnownResidency } from './pool-residency';
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { Command } from '@tauri-apps/plugin-shell';
+import type {
+  DecisionRequest as FoundryDecisionRequest,
+  DecisionResult,
+  RankingRequest as FoundryRankingRequest,
+  RankingResult,
+} from 'foundry-local-sdk';
 import {
   SIDECAR_PROTOCOL_VERSION,
   type LaneName,
@@ -40,6 +46,8 @@ import {
   type ProgressStallWatchdog,
 } from './progress-stall';
 export type {
+  DecisionResult,
+  RankingResult,
   LaneName,
   EndpointProfile,
   EpInfo,
@@ -83,7 +91,7 @@ export {
 } from './operation-outcome';
 
 // Sidecar-based implementation for clean production builds.
-// We never import 'foundry-local-sdk' in the web bundle.
+// We never runtime-import 'foundry-local-sdk' in the web bundle.
 // All heavy work (including Node natives) happens in the sidecar process.
 // Path layout helpers live in sidecar-paths.ts (unit-tested).
 
@@ -2839,58 +2847,9 @@ export async function embedTexts(model: string, inputs: string[]): Promise<any> 
   return res.result;
 }
 
-/** JSON-compatible value accepted by ranking context and decision structured fields. */
-export type StructuredValue =
-  | null | boolean | number | string | StructuredValue[] | { [key: string]: StructuredValue };
-
-export interface RankingRequest {
-  answers: string[];
-  question?: string;
-  context?: StructuredValue;
-  /** In (0, 100]. */
-  temperature?: number;
-}
-
-export interface RankedCandidate {
-  rank: number;
-  id: string;
-  index: number;
-  candidate: string;
-  prob: number;
-}
-
-export interface RankingResult {
-  model: string;
-  ranked: RankedCandidate[];
-}
-
-export type DecisionQuestion =
-  | { type: 'noul'; criteria?: null; instructions?: StructuredValue }
-  | { type: 'choice'; criteria: Record<string, StructuredValue>; instructions?: StructuredValue }
-  | { type: 'score'; criteria: StructuredValue[]; instructions?: StructuredValue };
-
-export interface DecisionRequest {
-  questions: Record<string, DecisionQuestion>;
-  state?: StructuredValue;
-  /** The runtime accepts exactly 1. */
-  temperature?: number;
-}
-
-export interface DecisionAnswer {
-  type: 'noul' | 'choice' | 'score';
-  noul?: number;
-  choice?: string;
-  score?: number;
-  confidence?: number;
-  probabilities?: Record<string, number>;
-  legend?: Record<string, string>;
-}
-
-export interface DecisionResult {
-  model: string;
-  answers: Record<string, DecisionAnswer>;
-  usage: { billing_units: number };
-}
+/** The model is selected separately at the IPC boundary, not inside the SDK request. */
+export type RankingRequest = Omit<FoundryRankingRequest, 'model'>;
+export type DecisionRequest = Omit<FoundryDecisionRequest, 'model'>;
 
 /**
  * Rank candidate answers with a Foundry Local `ranking` model (SDK 2.5.0+). The request is
@@ -2941,7 +2900,6 @@ export interface InspectFolderResult {
   hints?: string[];
   detected: {
     architecture: string | null;
-    sourceKind?: 'onnx-genai' | 'gguf' | 'hf-checkpoint' | 'plain-onnx' | 'unknown';
     contextLength: number | null;
     hasInferenceModel: boolean;
     templateSource: string;

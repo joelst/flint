@@ -5924,7 +5924,39 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
     const hasSessions = mode !== 'no-sessions';
     return [
       "import fs from 'node:fs';",
-      'const note = (event) => fs.appendFileSync(process.env.FLINT_TEST_EVENT_LOG, event + "\\n");',
+      "import http from 'node:http';",
+      "import { AsyncLocalStorage, createHook } from 'node:async_hooks';",
+      'const requestScope = new AsyncLocalStorage();',
+      'const roots = new Map();',
+      'const signal = (event) => fs.appendFileSync(process.env.FLINT_TEST_EVENT_LOG, event + "\\n");',
+      'const note = (event) => {',
+      '  signal(event);',
+      '  const scope = requestScope.getStore();',
+      '  if (scope) signal("sdk:" + scope.id + ":" + event);',
+      '};',
+      // Observe actual promise registration/settlement without adding hooks to runtime code.
+      'createHook({',
+      '  init(asyncId, type) {',
+      '    const scope = requestScope.getStore();',
+      '    if (type !== "PROMISE" || !scope || (scope.root && scope.queued)) return;',
+      '    const stack = new Error().stack;',
+      '    if (!scope.root && stack.includes("at handleRequest (")) { scope.root = asyncId; roots.set(asyncId, scope); }',
+      '    if (!scope.queued && stack.includes("at withSweepLock (")) { scope.queued = true; signal("sweep-queued:" + scope.id); }',
+      '  },',
+      '  promiseResolve(asyncId) {',
+      '    const scope = roots.get(asyncId);',
+      '    if (scope) { roots.delete(asyncId); signal("http-settled:" + scope.id); }',
+      '  },',
+      '}).enable();',
+      'const emit = http.Server.prototype.emit;',
+      'http.Server.prototype.emit = function(event, ...args) {',
+      '  const [req, res] = args;',
+      '  const id = event === "request" && req.headers["x-flint-test-request"];',
+      '  if (!id) return Reflect.apply(emit, this, [event, ...args]);',
+      '  signal("http-arrived:" + id);',
+      '  res.once("close", () => signal("http-closed:" + id));',
+      '  return requestScope.run({ id, root: null, queued: false }, () => Reflect.apply(emit, this, [event, ...args]));',
+      '};',
       'class FakeModel {',
       '  constructor(alias) {',
       "    this.id = 'fake-rank-variant'; this.alias = alias; this.loaded = false;",
@@ -5938,15 +5970,18 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       "  async unload() { note('model-unloaded:' + this.alias); this.unloading = true; while (fs.existsSync(process.env.FLINT_TEST_HOLD_UNLOAD)) await new Promise((resolve) => setTimeout(resolve, 10)); this.loaded = false; this.unloading = false; }",
       // `fake-unknown` cannot report its state at all. A decision or chat model reports itself
       // unloaded while the evict flag exists. While the hold-isLoaded file exists, every
-      // isLoaded() after the first N (N is the file's text) waits for the file to go.
+      // isLoaded() after the first N (the file's first field) waits for the file to go.
+      // A new specification explicitly resets the counter for the next control phase.
       "  isLoaded() {",
       "    if (this.unloading) return false;",
       "    const evicted = (this.alias === 'fake-chat' || this.alias === 'fake-decision') && fs.existsSync(process.env.FLINT_TEST_EVICT_FLAG);",
       "    const answer = evicted ? false : this.alias === 'fake-unknown' ? undefined : this.loaded;",
       "    const hold = process.env.FLINT_TEST_HOLD_ISLOADED;",
       "    if (!fs.existsSync(hold)) return answer;",
-      "    this.heldCalls = (this.heldCalls || 0) + 1;",
-      "    if (this.heldCalls <= (Number(fs.readFileSync(hold, 'utf8')) || 0)) return answer;",
+      "    const specification = fs.readFileSync(hold, 'utf8');",
+      "    if (this.holdSpecification !== specification) { this.holdSpecification = specification; this.heldCalls = 0; }",
+      "    this.heldCalls += 1;",
+      "    if (this.heldCalls <= (Number(specification.split(':')[0]) || 0)) return answer;",
       "    note('isloaded-held:' + this.alias);",
       "    return (async () => { while (fs.existsSync(hold)) await new Promise((resolve) => setTimeout(resolve, 10)); return answer; })();",
       "  }",
@@ -6001,7 +6036,7 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
   const reply = (id: number) => waitForLine(proc, (msg) => msg.id === id, 10000);
 
   async function startSidecar(mode: NonGenerativeMode, upstreamPort = 0) {
-    homeDir = mkdtempSync(join(tmpdir(), 'flint-sidecar-nongen-'));
+    homeDir = mkdtempSync(join(process.cwd(), '.flint-sidecar-nongen-'));
     eventLog = join(homeDir, 'events.log');
     const corePath = join(homeDir, 'fake-core.dylib');
     writeFileSync(corePath, '');
@@ -6199,23 +6234,43 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       expect(upstreamHits).toEqual([]);
     }, 30000);
 
-    // A rank request that leaves after `afterMs`. Each scenario below holds a native unload so
-    // the request is parked at a known place when its client goes.
-    function rankThenLeave(port: number, afterMs: number, route: 'rank' | 'systemone' = 'rank') {
+    let requestId = 0;
+    function observedRequest(port: number, route: 'rank' | 'systemone' = 'rank') {
+      const id = String(++requestId);
       const body = JSON.stringify(route === 'rank'
         ? { model: 'fake-model', answers: ['a'], question: 'q' }
         : { model: 'fake-decision', questions: { q: { type: 'noul' } } });
-      const client = httpRequest({
-        host: '127.0.0.1', port, path: `/v1/${route}`, method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
+      let client: ReturnType<typeof httpRequest>;
+      const response = new Promise<{ status: number, body: string, error?: string }>((resolve) => {
+        client = httpRequest({
+          host: '127.0.0.1', port, path: `/v1/${route}`, method: 'POST', agent: false,
+          headers: {
+            'content-type': 'application/json', 'content-length': Buffer.byteLength(body),
+            'x-flint-test-request': id,
+          },
+        }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk) => chunks.push(chunk));
+          res.on('end', () => resolve({
+            status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8'),
+          }));
+        });
+        client.on('error', (error) => resolve({ status: 0, body: '', error: error.message }));
+        client.end(body);
       });
-      client.on('error', () => {});
-      client.end(body);
-      return new Promise<void>((resolve) => setTimeout(() => {
-        client.destroy();
-        // The gateway has no hook to observe the server side of the close.
-        setTimeout(resolve, 200);
-      }, afterMs));
+      return {
+        response,
+        arrived: () => waitForSidecarEvent(`http-arrived:${id}`),
+        queued: () => waitForSidecarEvent(`sweep-queued:${id}`),
+        native: (event: string) => waitForSidecarEvent(`sdk:${id}:${event}`),
+        completed: () => waitForSidecarEvent(`http-settled:${id}`),
+        disconnect: async () => {
+          client.socket?.resetAndDestroy();
+          client.destroy();
+          await response;
+          await waitForSidecarEvent(`http-closed:${id}`);
+        },
+      };
     }
 
     async function waitForSidecarEvent(event: string) {
@@ -6253,21 +6308,20 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       send({ id: 5, cmd: 'load', alias: 'held-c' });
       await waitForSidecarEvent('model-unloaded:held-a');
 
-      await rankThenLeave(port, 400);
+      const client = observedRequest(port);
+      await client.arrived();
+      await client.queued();
+      await client.disconnect();
       releaseUnload();
       expect((await third).ok).toBe(true);
-      await new Promise((resolve) => setTimeout(resolve, 400));
+      await client.completed();
       // Left alone, the request's own sweep would now have unloaded held-b to make room.
       expect(events()).not.toContain('model-unloaded:held-b');
       expect(events()).not.toContain('model-loaded:fake-model');
       expect(upstreamHits).toEqual([]);
     }, 30000);
 
-    // Positive control for the test above: its assertions are all negative, so they would also
-    // pass if the request never parked behind the held unload. The same timeline with a client
-    // that stays must evict and load, which proves the scenario reaches the guard. The gateway
-    // has no server-side hook to show the request had arrived before the unload was released,
-    // so this catches a request that never fires, not one that fires late.
+    // The same observed queue with a connected client must evict, load and forward.
     it('evicts and loads in the same queued admission when the client stays', async () => {
       const port = await startGatewayFor();
       await loadViaIpc(3, 'held-a');
@@ -6278,51 +6332,66 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       send({ id: 5, cmd: 'load', alias: 'held-c' });
       await waitForSidecarEvent('model-unloaded:held-a');
 
-      const body = JSON.stringify({ model: 'fake-model', answers: ['a'], question: 'q' });
-      const client = httpRequest({
-        host: '127.0.0.1', port, path: '/v1/rank', method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) },
-      });
-      client.on('error', () => {});
-      client.end(body);
-      try {
-        await new Promise((resolve) => setTimeout(resolve, 400));
-        releaseUnload();
-        expect((await third).ok).toBe(true);
-        await waitForSidecarEvent('model-unloaded:held-b');
-        await waitForSidecarEvent('model-loaded:fake-model');
-      } finally {
-        client.destroy();
-      }
+      const client = observedRequest(port);
+      await client.arrived();
+      await client.queued();
+      releaseUnload();
+      expect((await third).ok).toBe(true);
+      expect((await client.response).status).toBe(200);
+      await client.completed();
+      await client.native('model-unloaded:held-b');
+      await client.native('model-loaded:fake-model');
+      expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
     }, 30000);
 
     it('loads nothing for a client that left while its own admission was evicting another model', async () => {
       const port = await startGatewayFor();
-      await loadViaIpc(3, 'fake-decision');
       await capResidentModels();
-      holdUnload();
-      const left = rankThenLeave(port, 400);
-      await waitForSidecarEvent('model-unloaded:fake-decision');
-      await left;
-      releaseUnload();
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      expect(events()).not.toContain('model-loaded:fake-model');
-      expect(upstreamHits).toEqual([]);
+      for (const disconnect of [true, false]) {
+        await loadViaIpc(disconnect ? 3 : 4, 'fake-decision');
+        holdUnload();
+        const client = observedRequest(port);
+        await client.arrived();
+        await client.queued();
+        await client.native('model-unloaded:fake-decision');
+        if (disconnect) await client.disconnect();
+        releaseUnload();
+        await client.completed();
+        if (disconnect) {
+          expect(events()).not.toContain('model-loaded:fake-model');
+          expect(upstreamHits).toEqual([]);
+        } else {
+          expect((await client.response).status).toBe(200);
+          await client.native('model-loaded:fake-model');
+          expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
+        }
+      }
     }, 30000);
     it('reloads nothing for a client that left while the runtime state of a pooled model was read', async () => {
       const port = await startGatewayFor();
       await loadViaIpc(3, 'fake-decision');
       // The runtime drops the build on its own; the pool still holds the entry. The first
-      // isLoaded() is the gateway's own residency check, the second is the load's.
-      writeFileSync(join(homeDir, 'evicted.flag'), '');
-      writeFileSync(join(homeDir, 'hold-isloaded.flag'), '1');
-      const left = rankThenLeave(port, 400, 'systemone');
-      await waitForSidecarEvent('isloaded-held:fake-decision');
-      await left;
-      rmSync(join(homeDir, 'hold-isloaded.flag'));
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      expect(events().filter((event) => event === 'model-loaded:fake-decision')).toHaveLength(1);
-      expect(upstreamHits).toEqual([]);
+      // isLoaded() is the gateway's own residency check, the second is the load's. Each
+      // phase gives the fake a fresh explicit counter epoch, including the connected control.
+      for (const disconnect of [true, false]) {
+        writeFileSync(join(homeDir, 'evicted.flag'), '');
+        writeFileSync(join(homeDir, 'hold-isloaded.flag'), `1:${disconnect}`);
+        const client = observedRequest(port, 'systemone');
+        await client.arrived();
+        await client.native('isloaded-held:fake-decision');
+        if (disconnect) await client.disconnect();
+        rmSync(join(homeDir, 'evicted.flag'));
+        rmSync(join(homeDir, 'hold-isloaded.flag'));
+        await client.completed();
+        if (disconnect) {
+          expect(events().filter((event) => event === 'model-loaded:fake-decision')).toHaveLength(1);
+          expect(upstreamHits).toEqual([]);
+        } else {
+          expect((await client.response).status).toBe(200);
+          expect(events().filter((event) => event === 'model-loaded:fake-decision')).toHaveLength(2);
+          expect(upstreamHits.map((hit) => JSON.parse(hit.body).model)).toEqual(['fake-rank-variant']);
+        }
+      }
     }, 30000);
   });
 

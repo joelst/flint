@@ -149,6 +149,58 @@ describe('structuredValueError', () => {
   });
 });
 
+describe('bounded structured admission', () => {
+  const questions = { q: { type: 'noul' } };
+  const validators = [
+    ['ranking context', (value: unknown) => rankingPayloadError({ answers: ['a'], context: value })],
+    ['decision state', (value: unknown) => decisionPayloadError({ questions, state: value })],
+    ['decision instructions', (value: unknown) => decisionPayloadError({
+      questions: { q: { type: 'noul', instructions: value } },
+    })],
+    ['decision criteria', (value: unknown) => decisionPayloadError({
+      questions: { q: { type: 'choice', criteria: { a: value } } },
+    })],
+    ['decision extra field', (value: unknown) => decisionPayloadError({
+      questions: { q: { type: 'noul', extra: value } },
+    })],
+  ] as const;
+
+  it.each(validators)('stops reading an oversized array in %s at the existing JSON budget', (_name, validate) => {
+    let tailReads = 0;
+    const value = Array(STRUCTURED_MAX_JSON_CHARS).fill(0);
+    Object.defineProperty(value, value.length - 1, { get: () => { tailReads += 1; return 0; } });
+    expect(validate(value)).toMatch(/larger than 65536/);
+    expect(tailReads).toBe(0);
+  });
+
+  it.each(validators)('does not materialize every property of an oversized object in %s', (_name, validate) => {
+    let tailReads = 0;
+    const value = {
+      first: 'x'.repeat(STRUCTURED_MAX_JSON_CHARS),
+      get tail () { tailReads += 1; return 0; },
+    };
+    expect(validate(value)).toMatch(/larger than 65536/);
+    expect(tailReads).toBe(0);
+  });
+
+  it.each(['\u0000', '"', '\\', '\ud800', '😀'])('counts escaped JSON exactly for %j at the size boundary', (character) => {
+    const value = { [character]: [character, true, false, null, 1.25, { empty: [] }] };
+    const room = STRUCTURED_MAX_JSON_CHARS - JSON.stringify(value).length - 9;
+    const exact = { ...value, pad: 'x'.repeat(room) };
+    expect(JSON.stringify(exact).length).toBe(STRUCTURED_MAX_JSON_CHARS);
+    expect(rankingPayloadError({ answers: ['a'], context: exact })).toBeNull();
+    expect(rankingPayloadError({ answers: ['a'], context: { ...exact, pad: exact.pad + 'x' } }))
+      .toMatch(/larger than 65536/);
+  });
+
+  it('keeps serializable unknown question fields without imposing the structured depth limit', () => {
+    let extra: unknown = 0;
+    for (let index = 0; index < 2000; index += 1) extra = [extra];
+    expect(JSON.stringify(extra).length).toBeLessThan(STRUCTURED_MAX_JSON_CHARS);
+    expect(decisionPayloadError({ questions: { q: { type: 'noul', extra } } })).toBeNull();
+  });
+});
+
 describe('request builders', () => {
   it('drop the model field and unset options so the bound session decides', () => {
     expect(buildRankingRequest({ answers: ['a'], question: 'q', context: { c: 1 } }))

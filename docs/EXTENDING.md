@@ -197,4 +197,5 @@ Describe the user problem, the Flint seam used, the new command or data shape,
 failure and cancellation semantics, tests, and any new resource or permission.
 Keep the change behind existing runtime ownership and document whether it is
 part of the published stable surface or remains a later backlog feature. The
-published stable release is 0.11.0; SDK 2.5.0 is in qualification for a later release.
+published stable release is 0.10.0; the tree is versioned 0.11.0 and SDK 2.5.0
+remains in qualification.

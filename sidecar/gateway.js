@@ -28,11 +28,12 @@
 import http from 'node:http';
 import { Transform, pipeline } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { normalizeChatResponse } from './chat-response.js';
 import { encodeEmbeddingResponse } from './embedding-encoding.js';
 import { unsupportedFrequencyPenaltyMessage } from './chat-parameter-policy.js';
 import { buildInferenceMetrics } from './inference-metrics.js';
-import { decisionPayloadError, rankingPayloadError } from './non-generative-requests.js';
+import { decisionPayloadError, rankingPayloadError, STRUCTURED_MAX_JSON_CHARS } from './non-generative-requests.js';
 import {
   stripHopByHopHeaders,
   modelRejection,
@@ -62,9 +63,40 @@ const MAX_EMBEDDING_RESPONSE_BYTES = 32 * 1024 * 1024;
 const multipartModel = Symbol('multipartModel');
 const multipartPrefix = Symbol('multipartPrefix');
 const multipartEnded = Symbol('multipartEnded');
+const nonGenerativePayload = Symbol('nonGenerativePayload');
 const NOT_MULTIPART = Symbol('notMultipart');
 const TRANSCRIPTION_REQUIRES_MULTIPART =
   'Audio transcription requires a multipart/form-data body beginning with its declared boundary.';
+
+/**
+ * Validate and serialize in the same context that parsed the body. Only strings cross the
+ * worker boundary: cloning a many-property parsed object would block the receiving thread.
+ * @param {string} body
+ * @param {boolean} rank
+ * @returns {{ model: string|null, error: string|null, fields: string|null }}
+ */
+function prepareNonGenerativeBody (body, rank) {
+  let payload;
+  try { payload = JSON.parse(body); } catch { payload = null; }
+  const name = payload?.model;
+  const model = typeof name === 'string' && name.trim() ? name.trim() : null;
+  if (!model) return { model: null, error: null, fields: null };
+  const error = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? (rank ? rankingPayloadError(payload) : decisionPayloadError(payload))
+    : 'the request body must be a JSON object';
+  if (error) return { model, error, fields: null };
+  try {
+    // Omit the client's model once. The loaded id can then be prepended without parsing or
+    // serializing a potentially large set of otherwise valid, unrecognized fields again.
+    return { model, error: null, fields: JSON.stringify({ ...payload, model: undefined }) };
+  } catch {
+    return { model, error: 'the request body is nested too deeply', fields: null };
+  }
+}
+
+if (!isMainThread && workerData?.flintGatewayValidation === true) {
+  parentPort.postMessage(prepareNonGenerativeBody(workerData.body, workerData.rank));
+}
 
 function canonicalGatewayPath (urlPath) {
   return String(urlPath || '')
@@ -238,6 +270,8 @@ export function createGateway (options) {
   // A cold load is memory-bound, not CPU-bound: two at once can exhaust VRAM and fail both.
   // One at a time, queued.
   let loadChain = Promise.resolve();
+  let validationChain = Promise.resolve();
+  let validationWorker = null;
 
   let generation = 0; // bumped on stop, so a load resolving late cannot trigger a replay
   let boundPort = null; // actual port, which differs from publicPort when 0 was requested
@@ -266,6 +300,7 @@ export function createGateway (options) {
     const existing = inflight.get(key);
     if (existing) {
       existing.waiters.add(wanted);
+      log('debug', `Gateway autoload joined: ${alias}`);
       return existing.promise;
     }
 
@@ -291,6 +326,7 @@ export function createGateway (options) {
       if (inflight.get(key)?.promise === tracked) inflight.delete(key);
     });
     inflight.set(key, { promise: tracked, waiters });
+    log('debug', `Gateway autoload queued: ${alias}`);
     return tracked;
   }
 
@@ -300,6 +336,7 @@ export function createGateway (options) {
       if (closePromise) setImmediate(() => server.closeIdleConnections?.());
     });
     handleRequest(req, res).catch(err => {
+      if (res.destroyed || res.writableEnded) return;
       log('warn', `Gateway request error: ${err?.message ?? err}`);
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json' });
@@ -331,6 +368,55 @@ export function createGateway (options) {
     } catch (err) {
       log('warn', `Gateway access hook failed: ${err?.message ?? err}`);
     }
+  }
+
+  async function readNonGenerative (req, res, mayAutoload) {
+    const gen = generation;
+    const previous = validationChain;
+    let release;
+    validationChain = new Promise(resolve2 => { release = resolve2; });
+    // Queue IncomingMessages before buffering, so a backlog cannot retain 32 MiB per client.
+    // Their unread streams retain normal HTTP/socket backpressure rather than body copies.
+    try { log('debug', `Gateway validation queued: ${req.url}`); } catch { /* diagnostic only */ }
+    await previous;
+    try {
+      if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
+      const body = await maybeBufferBody(req, res, mayAutoload);
+      if (body === ABORTED) return ABORTED;
+      const prepared = body === null ? null : await prepareNonGenerative(req, res, body);
+      return prepared === ABORTED
+        ? ABORTED
+        : { body: body === null ? null : prepared?.fields ?? '', prepared };
+    } finally {
+      release();
+    }
+  }
+
+  async function prepareNonGenerative (req, res, body) {
+    const rank = classifyGatewayRoute(req.url) === 'rank';
+    if (body.length <= STRUCTURED_MAX_JSON_CHARS) return prepareNonGenerativeBody(body, rank);
+    const gen = generation;
+    const abandoned = () => gen !== generation || res.destroyed || res.writableEnded;
+    // No smaller route-specific body cap: large answer sets, whitespace, duplicate keys and
+    // unknown fields may be valid. The read slot bounds this to one worker per gateway.
+    if (abandoned()) return ABORTED;
+    const prepared = await new Promise((resolve2, reject) => {
+      const worker = new Worker(new URL(import.meta.url), {
+        workerData: { flintGatewayValidation: true, body, rank },
+      });
+      validationWorker = worker;
+      let result;
+      let failure;
+      worker.once('message', value => { result = value; });
+      worker.once('error', error => { failure = error; });
+      worker.once('exit', () => {
+        if (validationWorker === worker) validationWorker = null;
+        if (failure) reject(failure);
+        else if (result) resolve2(result);
+        else reject(new Error('Gateway request validation did not complete.'));
+      });
+    });
+    return abandoned() ? ABORTED : prepared;
   }
 
   async function handleRequest (req, res) {
@@ -379,7 +465,10 @@ export function createGateway (options) {
       }
     }
     const mayAutoload = autoload && autoloadAllowedFor(req);
-    let buffered = await maybeBufferBody(req, res, mayAutoload);
+    const nonGenerative = isNonGenerativePath(req.url);
+    const preparation = nonGenerative ? await readNonGenerative(req, res, mayAutoload) : null;
+    if (preparation === ABORTED) return;
+    let buffered = nonGenerative ? preparation.body : await maybeBufferBody(req, res, mayAutoload);
     if (buffered === ABORTED) return;
     if (buffered !== null) {
       const normalized = normalizeChatRequestPenalties(req.url, buffered);
@@ -392,7 +481,22 @@ export function createGateway (options) {
       buffered = normalized.body;
     }
 
-    if (isNonGenerativePath(req.url) && (buffered === null || !extractModelName(buffered))) {
+    let requested;
+    if (nonGenerative) {
+      const prepared = preparation.prepared;
+      if (prepared === ABORTED || res.destroyed || res.writableEnded) return;
+      req[nonGenerativePayload] = prepared;
+      requested = prepared?.model ?? null;
+      if (prepared?.error) {
+        res.writeHead(400, { 'content-type': 'application/json', connection: 'close' });
+        res.end(openAiError(`Invalid request: ${prepared.error}.`, 'invalid_request_error'));
+        req.resume();
+        return;
+      }
+    } else {
+      requested = buffered === null ? req[multipartModel] ?? null : extractModelName(buffered);
+    }
+    if (nonGenerative && !requested) {
       // Ranking and typed decisions run for as long as the model needs, so the request must
       // name its model for the activity lease that keeps the pool from evicting it mid-run.
       res.writeHead(400, { 'content-type': 'application/json', connection: 'close' });
@@ -407,7 +511,6 @@ export function createGateway (options) {
     // Populated only for chat completions, streamed or not, by parsing the response the
     // proxy is already decoding for SSE/JSON normalization — never a separate buffering pass.
     const metrics = { firstTokenAt: null, tokensIn: null, tokensOut: null };
-    const requested = buffered === null ? req[multipartModel] ?? null : extractModelName(buffered);
     let activeModel = requested;
     let activeBooking;
     let booked = false;
@@ -510,13 +613,12 @@ export function createGateway (options) {
    *
    * @param {any} req
    * @param {any} res
-   * @param {any} body the buffered request body
    * @param {string} requested the model name the client sent
    * @param {(model: string) => boolean} setActivityModel
    * @param {boolean} mayAutoload
    * @returns {Promise<{ body: any, model: string } | typeof SENT>} what to forward, or SENT when answered
    */
-  async function settleNonGenerativeResidency (req, res, body, requested, setActivityModel, mayAutoload) {
+  async function settleNonGenerativeResidency (req, res, requested, setActivityModel, mayAutoload) {
     const gen = generation;
     const abandoned = () => gen !== generation || res.writableEnded || res.destroyed;
     const refuse = (status, message, type) => {
@@ -526,22 +628,7 @@ export function createGateway (options) {
       return SENT;
     };
 
-    let payload = null;
-    try {
-      payload = JSON.parse(String(body));
-    } catch {
-      // Reported below with the other payload problems.
-    }
-    const isRank = classifyGatewayRoute(req.url) === 'rank';
-    const payloadError = payload && typeof payload === 'object' && !Array.isArray(payload)
-      ? (isRank ? rankingPayloadError(payload) : decisionPayloadError(payload))
-      : 'the request body must be a JSON object';
-    if (payloadError) return refuse(400, `Invalid request: ${payloadError}.`, 'invalid_request_error');
-    // Fields the validators do not inspect still get written back after the model is loaded,
-    // so a body that parses but cannot be serialised is refused before anything is admitted.
-    if (serializeNonGenerative(payload, requested) === null) {
-      return refuse(400, 'Invalid request: the request body is nested too deeply.', 'invalid_request_error');
-    }
+    if (abandoned()) return SENT;
     let lookupFailed = false;
     let target = null;
     try {
@@ -604,20 +691,13 @@ export function createGateway (options) {
       respondUnloading(req, res, loadedId);
       return SENT;
     }
-    const forwardBody = serializeNonGenerative(payload, loadedId);
-    if (forwardBody === null) {
-      return refuse(400, 'Invalid request: the request body is nested too deeply.', 'invalid_request_error');
-    }
+    const forwardBody = serializeNonGenerative(req[nonGenerativePayload].fields, loadedId);
     return { body: forwardBody, model: loadedId };
   }
 
-  /** The validated parse written back with the model it will be served by; null when unserialisable. */
-  function serializeNonGenerative (payload, model) {
-    try {
-      return JSON.stringify({ ...payload, model });
-    } catch {
-      return null;
-    }
+  /** The validated canonical fields with exactly one model key, without another parse. */
+  function serializeNonGenerative (fields, model) {
+    return `{"model":${JSON.stringify(model)},${fields.slice(1)}`;
   }
 
   /**
@@ -641,7 +721,7 @@ export function createGateway (options) {
     // the not-loaded path below correct the entry if it has gone stale.
     let outgoing = buffered;
     const known = requested ? rewrites.get(rewriteKey(requested)) : null;
-    if (known) {
+    if (known && !isNonGenerativePath(req.url)) {
       outgoing = rewriteModelName(buffered, known) ?? buffered;
       if (!setActivityModel(known)) return respondUnloading(req, res, known);
     }
@@ -651,7 +731,7 @@ export function createGateway (options) {
     let sentModel = known ?? requested;
     if (requested && buffered !== null && isNonGenerativePath(req.url)) {
       const settled = await settleNonGenerativeResidency(
-        req, res, outgoing, requested, setActivityModel, mayAutoload,
+        req, res, requested, setActivityModel, mayAutoload,
       );
       if (settled === SENT) return;
       outgoing = settled.body;
@@ -761,7 +841,9 @@ export function createGateway (options) {
       return respondUnloading(req, res, canonical);
     }
     if (canonical) {
-      const rewritten = rewriteModelName(replayBody, canonical);
+      const rewritten = nonGenerativeTaskName
+        ? serializeNonGenerative(req[nonGenerativePayload].fields, canonical)
+        : rewriteModelName(replayBody, canonical);
       if (rewritten !== null) {
         replayBody = rewritten;
         rewrites.set(rewriteKey(requested), canonical);
@@ -1537,11 +1619,12 @@ export function createGateway (options) {
       const closing = beginStop();
       if (force) {
         generation += 1;
+        validationWorker?.terminate();
         rewrites.clear();
         agent.destroy();
         server.closeAllConnections?.();
       }
-      return closing;
+      return Promise.all([closing, validationChain]).then(() => {});
     },
   };
 }

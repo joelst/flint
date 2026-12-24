@@ -181,7 +181,7 @@ res = client.chat.completions.create(
     name: 'Continue.dev',
     vendor: 'Continue',
     category: 'editor',
-    status: 'verified',
+    status: 'community',
     description:
       'Open-source VS Code and JetBrains extension for AI-assisted coding. Connects to any OpenAI-compatible endpoint via its config file.',
     snippets: sameForAllOS([

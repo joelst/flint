@@ -5,8 +5,6 @@ import {
   buildDecisionFromForm,
   buildRankingFromForm,
   DEFAULT_DECISION_QUESTIONS,
-  parseCandidateLines,
-  parseOptionalJson,
   rankingRows,
   runTryItWithPoolFence,
   tryItAvailability,
@@ -86,13 +84,16 @@ describe('Try it pool fence', () => {
 
 describe('form parsing', () => {
   it('splits candidates by line and drops blanks', () => {
-    expect(parseCandidateLines(' a \r\n\n b\n  \nc')).toEqual(['a', 'b', 'c']);
+    expect(buildRankingFromForm({ question: '', candidates: ' a \r\n\n b\n  \nc', context: '' }))
+      .toEqual({ ok: true, value: { answers: ['a', 'b', 'c'] } });
   });
 
   it('treats blank optional JSON as absent and reports malformed JSON by field', () => {
-    expect(parseOptionalJson('  ', 'Context')).toEqual({ ok: true, value: undefined });
-    expect(parseOptionalJson('{"a":1}', 'Context')).toEqual({ ok: true, value: { a: 1 } });
-    const bad = parseOptionalJson('{nope', 'Context');
+    const form = { question: '', candidates: 'a', context: '  ' };
+    expect(buildRankingFromForm(form)).toEqual({ ok: true, value: { answers: ['a'] } });
+    expect(buildRankingFromForm({ ...form, context: '{"a":1}' }))
+      .toEqual({ ok: true, value: { answers: ['a'], context: { a: 1 } } });
+    const bad = buildRankingFromForm({ ...form, context: '{nope' });
     expect(bad.ok).toBe(false);
     expect(!bad.ok && bad.error).toMatch(/^Context is not valid JSON/);
   });
