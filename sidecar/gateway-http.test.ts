@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   DEFAULT_BUFFERED_RESPONSE_TIMEOUT_MS,
   stripHopByHopHeaders,
@@ -247,11 +247,29 @@ describe('rewriteModelName', () => {
     expect(rewriteModelName(null as any, 'a')).toBe(null);
   });
 
-  it('returns null instead of throwing when a body that parses is too deeply nested to write back', () => {
+  it('handles a deeply nested body according to the runtime serializer', () => {
     const depth = 200000;
     const body = `{"model":"a","extra":${'['.repeat(depth)}${']'.repeat(depth)}}`;
-    expect(() => JSON.stringify(JSON.parse(body))).toThrow(RangeError);
-    expect(rewriteModelName(body, 'b')).toBe(null);
+    let serializable = true;
+    try { JSON.stringify(JSON.parse(body)); } catch { serializable = false; }
+    const result = rewriteModelName(body, 'b');
+    if (serializable) expect(JSON.parse(result as string).model).toBe('b');
+    else expect(result).toBe(null);
+  });
+
+  it('returns null when the serializer rejects a parsed body', () => {
+    const stringify = JSON.stringify;
+    const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((value: unknown, ...args: unknown[]) => {
+      if (value && typeof value === 'object' && (value as any).extra === 'serializer-failure') {
+        throw new RangeError('serialization failed');
+      }
+      return Reflect.apply(stringify, JSON, [value, ...args]);
+    }) as typeof JSON.stringify);
+    try {
+      expect(rewriteModelName('{"model":"a","extra":"serializer-failure"}', 'b')).toBe(null);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

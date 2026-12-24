@@ -127,12 +127,11 @@ describe('decisionPayloadError', () => {
     })).toMatch(/1 to 255/);
   });
 
-  it('reports a field nested too deeply to serialise instead of throwing', () => {
-    // An unvalidated extra key is not depth-checked, and stringifying it overflows the stack.
-    let deep: unknown = 'x';
-    for (let i = 0; i < 200_000; i += 1) deep = [deep];
-    expect(() => JSON.stringify(deep)).toThrow(RangeError);
-    expect(decisionPayloadError({ questions: { a: { type: 'noul', extra: deep } } })).toMatch(/nested too deeply/);
+  it('reports an unserializable extra field instead of throwing', () => {
+    const cyclic: any = {};
+    cyclic.self = cyclic;
+    expect(() => JSON.stringify(cyclic)).toThrow(TypeError);
+    expect(decisionPayloadError({ questions: { a: { type: 'noul', extra: cyclic } } })).toMatch(/nested too deeply/);
   });
 });
 

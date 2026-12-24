@@ -1,5 +1,51 @@
 # Flint Changelog
 
+## 0.11.0
+
+### Minor Changes
+
+- c356d9e: Treat a Foundry model whose own task or architecture is coding as text-only chat, in the catalog and in local registration.
+- c356d9e: Upgrade to Foundry Local SDK 2.1.0 and make imported ONNX models discoverable and usable through Playground and the OpenAI-compatible chat endpoint, with ownership-safe removal.
+- c356d9e: Pin Foundry Local SDK and its native core to 2.4.1 with the Windows x64 CUDA runtime prerequisites.
+- c356d9e: Add an off-by-default shared Foundry host. Flint keeps its own cache and does not fall back to an in-process manager if that host does not start.
+
+### Patch Changes
+
+- c356d9e: Surface catalog failures instead of masking them as missing local models.
+- c356d9e: Finish graceful HTTP shutdown promptly after admitted requests complete.
+- c356d9e: Add a repeatable live check for simultaneous chat submissions.
+- c356d9e: Fix autoload for Foundry Local SDK 2.4 embedding aliases.
+- c356d9e: Add a repeatable live check for unknown-model gateway admission.
+- c356d9e: Return base64 embeddings for catalog models when local IDE clients request that encoding.
+- c356d9e: Make live SDK qualification fail when required model, usage, or tool-turn evidence is missing.
+- c356d9e: Recheck Providers prepares the CUDA runtime before repairing a CUDA cache that discovery does not list. A missing CUDA 12 directory keeps that provider unavailable and leaves the cache in place.
+- c356d9e: Fix Whisper CUDA transcription by configuring cached provider DLL lookup in the sidecar.
+- c356d9e: Update the bundled Node runtime to 22.23.5, Tauri to 2.13 with newer plugins, and patched `zip` and `cookie` crates that close known security advisories.
+- c356d9e: Verify temporary-version installers and exercise staged runtime resources with a real model.
+- c356d9e: About confirms runtime compatibility only when both SDK and core match known pins.
+- c356d9e: Cancel IPC ChatSession inference through the SDK AbortSignal and retain its activity lease until the native request settles.
+- c356d9e: Support base64 embedding responses for local models so OpenAI clients can index through Flint.
+- c356d9e: Route local embedding registrations through the SDK-backed gateway.
+- c356d9e: Clean up partial cache data after cancelled model downloads settle, while preserving fully cached variants.
+- c356d9e: Make the Qwen3 embedding BYOM recipe export portable by excluding Olive's build-path manifest.
+- c356d9e: Re-register owned models during runtime recovery without the intermittent native restart crash seen on SDK 2.4.0.
+- c356d9e: Recheck Providers keeps runtime-verified CUDA and WebGPU caches. Accelerator status now names a refused provider download and says when Foundry stopped retrying it until Flint restarts.
+- c356d9e: Stop advertising local models as cached after their source folder disappears.
+- c356d9e: Add a repeatable real-model check for pinned idle residency and gateway recovery after eviction.
+- c356d9e: Reject unsupported nonzero frequency penalties instead of silently ignoring them.
+- c356d9e: Report an unknown execution provider without incorrectly labeling it CPU.
+- c356d9e: Refuse native chat requests that exceed the SDK's structural context limit.
+- c356d9e: Make the packaged runtime smoke require an explicit readiness result.
+- c356d9e: Add a repeatable real-model check for chat context-limit admission.
+- c356d9e: Patch development-tool security issues and automate Windows Settings and native runtime qualification.
+- c356d9e: CUDA stays unavailable when runtime preparation fails, including after Recheck Providers. Vision imports recognize underscore architectures, a renamed embedding keeps its task, and a catalog name cannot hide a local model.
+- c356d9e: Protect independent model links and registration identity, bound model listing, and prevent cancelled chats from dispatching.
+- c356d9e: Stage and verify native runtime resources before development and CI checks, and resolve the packaged CUDA binding without a checkout.
+- c356d9e: Move the Shared Foundry host control to a startup toggle in Settings.
+- c356d9e: Add a repeatable real-model check for same-alias variant switching.
+- c356d9e: Report canceled native chat streams as canceled rather than successful partial replies.
+- c356d9e: Release qualification rejects stale staged sidecar code instead of accepting filenames alone.
+
 ## 0.10.1
 
 ### Patch Changes

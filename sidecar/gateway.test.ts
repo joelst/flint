@@ -2848,7 +2848,7 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
     }
   });
 
-  it.each(['/v1/rank', '/v1/systemone'])('refuses %s with 400 before anything is looked up when a field the validators ignore is too deeply nested to write back', async (path) => {
+  it.each(['/v1/rank', '/v1/systemone'])('refuses %s before lookup when the request cannot be serialized', async (path) => {
     await startRouterUpstream();
     let touched = 0;
     gateway = await startGateway({
@@ -2856,14 +2856,23 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
       getLoadedModel: async () => { touched += 1; return null; },
       load: async () => { touched += 1; return VARIANT; },
     });
-    const depth = 200000;
-    const nested = `${'['.repeat(depth)}${']'.repeat(depth)}`;
     const tail = path === '/v1/rank' ? '"answers":["a"],"question":"q"' : '"questions":{"q":{"type":"noul"}}';
-    const res = await post(path, `{"model":"${MODEL}",${tail},"extra":${nested}}`);
-    expect(res.status).toBe(400);
-    expect(JSON.parse(res.body).error.message).toContain('nested too deeply');
-    expect(touched).toBe(0);
-    expect(upstream.state.hits).toHaveLength(0);
+    const stringify = JSON.stringify;
+    const spy = vi.spyOn(JSON, 'stringify').mockImplementation(((value: unknown, ...args: unknown[]) => {
+      if (value && typeof value === 'object' && (value as any).extra === 'serializer-failure') {
+        throw new RangeError('serialization failed');
+      }
+      return Reflect.apply(stringify, JSON, [value, ...args]);
+    }) as typeof JSON.stringify);
+    try {
+      const res = await post(path, `{"model":"${MODEL}",${tail},"extra":"serializer-failure"}`);
+      expect(res.status).toBe(400);
+      expect(JSON.parse(res.body).error.message).toContain('nested too deeply');
+      expect(touched).toBe(0);
+      expect(upstream.state.hits).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it.each(['PUT', 'PATCH', 'DELETE', 'GET'])('answers %s on the ranking and decision routes with 405 before buffering, loading or forwarding', async (method) => {

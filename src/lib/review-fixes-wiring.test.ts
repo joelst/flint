@@ -189,7 +189,7 @@ describe('review fixes wired into the page', () => {
     // The loaded build's id, not the alias: the router answers an alias only via loopback autoload.
     expect(copy).toContain('snippetModelName(');
     expect(copy).toContain('snippetModelName(selectedModelAlias, loadedPoolEntries)');
-    expect(copy).toMatch(/buildRequestSnippet\(snippetLanguage, \{[^}]*\n\s+model,\n/);
+    expect(copy).toMatch(/buildRequestSnippet\(snippetLanguage, \{[^}]*\r?\n\s+model,\r?\n/);
     expect(copy).not.toContain('model: selectedModelAlias');
     expect(copy).toContain('temperature,');
     expect(copy).toContain('maxTokens,');
