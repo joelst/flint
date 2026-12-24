@@ -8,16 +8,21 @@
 //   node scripts/ensure-bundled-node.cjs
 //   node scripts/ensure-bundled-node.cjs --target x86_64-pc-windows-msvc
 //   node scripts/ensure-bundled-node.cjs --force
+//   node scripts/ensure-bundled-node.cjs --update-pins 26.15.1   (bump: rewrites the pins)
 //
 // Env:
-//   NODE_BUNDLE_VERSION=26.15.1
+//   NODE_BUNDLE_VERSION=26.15.1  (only for versions that have pins in scripts/node-bundle-pins.json)
 //   NODE_BUNDLE_DOWNLOAD_TIMEOUT_MS=120000  (per request; default 120s)
 //   TAURI_ENV_TARGET_TRIPLE when set by `tauri build --target …`
 //
 // Security:
 //   - HTTPS only (including redirects); never follows http://
 //   - Per-request timeout
-//   - Verifies archive SHA-256 against official SHASUMS256.txt before extract
+//   - Verifies the archive SHA-256 against the digest committed in scripts/node-bundle-pins.json
+//     before extracting. nodejs.org's SHASUMS256.txt comes from the same origin as the archive,
+//     so it is only cross-checked against the pin, never trusted on its own.
+//   - Refuses a version with no pin, a SHASUMS256.txt that disagrees with the pin, and an archive
+//     whose hash differs from the pin.
 
 'use strict';
 
@@ -31,11 +36,16 @@ const { createWriteStream } = require('fs');
 const { alreadyStaged, versionMetadataPath } = require('./node-bundle-metadata.cjs');
 
 const root = path.resolve(__dirname, '..');
-const binariesDir = path.join(root, 'src-tauri', 'binaries');
-const stagingRoot = path.join(root, 'runtime', 'node-staging');
+const DEFAULT_BINARIES_DIR = path.join(root, 'src-tauri', 'binaries');
+const DEFAULT_STAGING_ROOT = path.join(root, 'runtime', 'node-staging');
 
-/** Pinned Node 26 LTS release (override with NODE_BUNDLE_VERSION). */
-const DEFAULT_NODE_VERSION = process.env.NODE_BUNDLE_VERSION || '26.15.1';
+/**
+ * The bundled Node release (`version`) and the SHA-256 of every archive this script can
+ * download, keyed by archive file name. NODE_BUNDLE_VERSION can only select a version whose
+ * archives are pinned here.
+ */
+const PINS_PATH = path.join(__dirname, 'node-bundle-pins.json');
+const PINS_LABEL = 'scripts/node-bundle-pins.json';
 
 /** Per HTTPS request timeout (ms). Large archives need headroom on slow links. */
 const DOWNLOAD_TIMEOUT_MS = Math.max(
@@ -54,8 +64,7 @@ const TRIPLE_TO_NODE_DIST = {
   'aarch64-unknown-linux-gnu': { dist: 'linux-arm64', archive: 'tar.xz', binary: 'bin/node', outExt: '' },
 };
 
-function hostTriple() {
-  const { platform, arch } = process;
+function hostTriple(platform = process.platform, arch = process.arch) {
   if (platform === 'win32' && arch === 'x64') return 'x86_64-pc-windows-msvc';
   if (platform === 'win32' && arch === 'arm64') return 'aarch64-pc-windows-msvc';
   if (platform === 'darwin' && arch === 'arm64') return 'aarch64-apple-darwin';
@@ -65,9 +74,10 @@ function hostTriple() {
   throw new Error(`Unsupported host for bundled Node: ${platform}-${arch}`);
 }
 
-function parseArgs(argv) {
-  let target = process.env.TAURI_ENV_TARGET_TRIPLE || null;
+function parseArgs(argv, env = process.env) {
+  let target = env.TAURI_ENV_TARGET_TRIPLE || null;
   let force = false;
+  let updatePins = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--force') force = true;
@@ -75,9 +85,13 @@ function parseArgs(argv) {
       target = argv[++i];
     } else if (a.startsWith('--target=')) {
       target = a.slice('--target='.length);
+    } else if (a === '--update-pins') {
+      updatePins = argv[++i] ?? '';
+    } else if (a.startsWith('--update-pins=')) {
+      updatePins = a.slice('--update-pins='.length);
     }
   }
-  return { target: target || hostTriple(), force };
+  return { target, force, updatePins };
 }
 
 function distUrl(version, distKey, archive) {
@@ -248,18 +262,65 @@ function expectedSha256FromSums(sumsText, fileName) {
   throw new Error(`No SHASUMS256 entry for ${fileName}`);
 }
 
-function verifyArchiveSha256(archivePath, fileName, sumsText) {
-  const expected = expectedSha256FromSums(sumsText, fileName);
-  const actual = sha256File(archivePath);
-  if (actual !== expected) {
+/** Load the committed pins and check their shape. */
+function readPins(pinsPath = PINS_PATH) {
+  let pins;
+  try {
+    pins = JSON.parse(fs.readFileSync(pinsPath, 'utf8'));
+  } catch (err) {
+    throw new Error(`Cannot read ${PINS_LABEL}: ${err.message}`);
+  }
+  const shaped =
+    typeof pins?.version === 'string' &&
+    typeof pins.sha256 === 'object' &&
+    pins.sha256 !== null &&
+    !Array.isArray(pins.sha256);
+  if (!shaped) {
     throw new Error(
-      `SHA-256 mismatch for ${fileName}: expected ${expected}, got ${actual}. Refusing to extract.`,
+      `${PINS_LABEL} must look like {"version": "26.15.1", "sha256": {"<archive file>": "<64 hex digits>"}}`,
     );
   }
-  return expected;
+  return pins;
 }
 
-function extractZipWindows(zipPath, destDir) {
+/** The pinned lowercase SHA-256 for an archive, or a refusal that says where to add it. */
+function pinnedSha256(pins, fileName, version) {
+  const pinned = Object.hasOwn(pins.sha256, fileName) ? pins.sha256[fileName] : undefined;
+  if (pinned === undefined) {
+    throw new Error(
+      `No pinned SHA-256 for ${fileName}. Refusing to download Node v${version}: ` +
+        `add its digests to ${PINS_LABEL} (npm run ensure:node -- --update-pins ${version}).`,
+    );
+  }
+  if (typeof pinned !== 'string' || !/^[0-9a-f]{64}$/i.test(pinned)) {
+    throw new Error(`The pinned SHA-256 for ${fileName} in ${PINS_LABEL} is not a 64-digit hex string.`);
+  }
+  return pinned.toLowerCase();
+}
+
+/** nodejs.org serves SHASUMS256.txt from the archive's origin, so it may only confirm the pin. */
+function assertShasumsMatchPin(sumsText, fileName, pinned) {
+  const listed = expectedSha256FromSums(sumsText, fileName);
+  if (listed !== pinned) {
+    throw new Error(
+      `SHASUMS256.txt lists ${listed} for ${fileName} but ${PINS_LABEL} pins ${pinned}. ` +
+        'Refusing to download. If Node republished this release, check the new digest against ' +
+        'the GPG-signed SHASUMS256.txt.asc before updating the pin.',
+    );
+  }
+}
+
+function verifyArchiveSha256(archivePath, fileName, pinned) {
+  const actual = sha256File(archivePath);
+  if (actual !== pinned) {
+    throw new Error(
+      `SHA-256 mismatch for ${fileName}: pinned ${pinned} (${PINS_LABEL}), got ${actual}. Refusing to extract.`,
+    );
+  }
+  return pinned;
+}
+
+function extractZipWindows(zipPath, destDir, exec = execFileSync) {
   fs.mkdirSync(destDir, { recursive: true });
   // Under a pwsh parent (GitHub's Windows `run:` shell), PSModulePath lists the
   // PowerShell 7 modules first. Windows PowerShell then loads the PS7 Archive
@@ -270,7 +331,7 @@ function extractZipWindows(zipPath, destDir) {
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === 'psmodulepath') delete env[key];
   }
-  execFileSync(
+  exec(
     'powershell.exe',
     [
       '-NoProfile',
@@ -282,41 +343,65 @@ function extractZipWindows(zipPath, destDir) {
   );
 }
 
-function extractTar(archivePath, destDir, kind) {
+function extractTar(archivePath, destDir, kind, spawn = spawnSync) {
   fs.mkdirSync(destDir, { recursive: true });
   const args =
     kind === 'tar.xz'
       ? ['-xJf', archivePath, '-C', destDir]
       : ['-xzf', archivePath, '-C', destDir];
-  const r = spawnSync('tar', args, { stdio: 'inherit' });
+  const r = spawn('tar', args, { stdio: 'inherit' });
   if (r.status !== 0) {
     throw new Error(`tar extract failed for ${archivePath} (exit ${r.status})`);
   }
 }
 
-function outputBinaryPath(triple, outExt) {
+function outputBinaryPath(binariesDir, triple, outExt) {
   return path.join(binariesDir, `node-${triple}${outExt}`);
 }
 
-async function main() {
-  const { target, force } = parseArgs(process.argv.slice(2));
-  const version = DEFAULT_NODE_VERSION;
+function extractArchive(archivePath, extractDir, kind, platform = process.platform, runners = {}) {
+  const { exec = execFileSync, spawn = spawnSync } = runners;
+  if (kind === 'zip') {
+    if (platform === 'win32') {
+      extractZipWindows(archivePath, extractDir, exec);
+    } else {
+      const r = spawn('tar', ['-xf', archivePath, '-C', extractDir], { stdio: 'inherit' });
+      if (r.status !== 0) {
+        throw new Error('Failed to extract Node zip (need unzip/tar)');
+      }
+    }
+  } else {
+    extractTar(archivePath, extractDir, kind, spawn);
+  }
+}
+
+const defaultIo = {
+  downloadText: downloadHttpsText,
+  downloadFile: downloadHttpsToFile,
+  extract: extractArchive,
+  log: console.log,
+};
+
+/**
+ * Download, verify and stage one Node archive. `io` is injectable so tests never touch the network.
+ * @returns {Promise<{ skipped: boolean, outPath: string }>}
+ */
+async function stageBundledNode(options, io = defaultIo) {
+  const {
+    target,
+    force = false,
+    version,
+    pins,
+    binariesDir = DEFAULT_BINARIES_DIR,
+    stagingRoot = DEFAULT_STAGING_ROOT,
+    platform = process.platform,
+  } = options;
+  const { downloadText, downloadFile, extract, log } = io;
   const mapping = TRIPLE_TO_NODE_DIST[target];
   if (!mapping) {
-    console.error(`Unknown target triple: ${target}`);
-    console.error(`Supported: ${Object.keys(TRIPLE_TO_NODE_DIST).join(', ')}`);
-    process.exit(1);
-  }
-
-  const outPath = outputBinaryPath(target, mapping.outExt);
-  fs.mkdirSync(binariesDir, { recursive: true });
-
-  if (!force && alreadyStaged(outPath, binariesDir, target, version)) {
-    const st = fs.statSync(outPath);
-    console.log(
-      `Bundled Node already staged: ${path.relative(root, outPath)} (${(st.size / (1024 * 1024)).toFixed(1)} MB, v${version})`,
+    throw new Error(
+      `Unknown target triple: ${target}\nSupported: ${Object.keys(TRIPLE_TO_NODE_DIST).join(', ')}`,
     );
-    return;
   }
 
   const { url, shasumsUrl, fileName, folderName } = distUrl(
@@ -324,45 +409,49 @@ async function main() {
     mapping.dist,
     mapping.archive,
   );
+  // Before the skip check, so a version without a pin never stages or passes as staged.
+  const pinned = pinnedSha256(pins, fileName, version);
+
+  const outPath = outputBinaryPath(binariesDir, target, mapping.outExt);
+  fs.mkdirSync(binariesDir, { recursive: true });
+
+  if (!force && alreadyStaged(outPath, binariesDir, target, version)) {
+    const st = fs.statSync(outPath);
+    log(
+      `Bundled Node already staged: ${path.relative(root, outPath)} (${(st.size / (1024 * 1024)).toFixed(1)} MB, v${version})`,
+    );
+    return { skipped: true, outPath };
+  }
+
   fs.mkdirSync(stagingRoot, { recursive: true });
   const archivePath = path.join(stagingRoot, fileName);
   const extractDir = path.join(stagingRoot, `extract-${target}`);
   const sumsPath = path.join(stagingRoot, `SHASUMS256-v${version}.txt`);
 
-  console.log(`Fetching Node v${version} for ${target}…`);
-  console.log(`  archive:  ${url}`);
-  console.log(`  checksum: ${shasumsUrl}`);
-  console.log(`  timeout:  ${DOWNLOAD_TIMEOUT_MS}ms per request (HTTPS only)`);
+  log(`Fetching Node v${version} for ${target}…`);
+  log(`  archive:  ${url}`);
+  log(`  checksum: ${shasumsUrl}`);
+  log(`  timeout:  ${DOWNLOAD_TIMEOUT_MS}ms per request (HTTPS only)`);
 
-  console.log('  downloading SHASUMS256.txt…');
-  const sumsText = await downloadHttpsText(shasumsUrl);
+  log('  downloading SHASUMS256.txt…');
+  const sumsText = await downloadText(shasumsUrl);
   fs.writeFileSync(sumsPath, sumsText, 'utf8');
+  assertShasumsMatchPin(sumsText, fileName, pinned);
 
-  console.log(`  downloading ${fileName}…`);
-  await downloadHttpsToFile(url, archivePath);
+  log(`  downloading ${fileName}…`);
+  await downloadFile(url, archivePath);
   const archMb = fs.statSync(archivePath).size / (1024 * 1024);
-  console.log(`  downloaded ${archMb.toFixed(1)} MB → ${path.relative(root, archivePath)}`);
+  log(`  downloaded ${archMb.toFixed(1)} MB → ${path.relative(root, archivePath)}`);
 
-  const digest = verifyArchiveSha256(archivePath, fileName, sumsText);
-  console.log(`  ✓ SHA-256 verified (${digest.slice(0, 12)}…)`);
+  const digest = verifyArchiveSha256(archivePath, fileName, pinned);
+  log(`  ✓ SHA-256 matches the pin (${digest.slice(0, 12)}…)`);
 
   if (fs.existsSync(extractDir)) {
     fs.rmSync(extractDir, { recursive: true, force: true });
   }
   fs.mkdirSync(extractDir, { recursive: true });
 
-  if (mapping.archive === 'zip') {
-    if (process.platform === 'win32') {
-      extractZipWindows(archivePath, extractDir);
-    } else {
-      const r = spawnSync('tar', ['-xf', archivePath, '-C', extractDir], { stdio: 'inherit' });
-      if (r.status !== 0) {
-        throw new Error('Failed to extract Node zip (need unzip/tar)');
-      }
-    }
-  } else {
-    extractTar(archivePath, extractDir, mapping.archive);
-  }
+  await extract(archivePath, extractDir, mapping.archive, platform);
 
   const extractedBinary = path.join(extractDir, folderName, mapping.binary);
   const altBinary = path.join(extractDir, mapping.binary);
@@ -391,12 +480,11 @@ async function main() {
   }
 
   if (!sourceBinary || !fs.existsSync(sourceBinary)) {
-    console.error(`Could not find Node binary inside archive (looked for ${mapping.binary})`);
-    process.exit(1);
+    throw new Error(`Could not find Node binary inside archive (looked for ${mapping.binary})`);
   }
 
   fs.copyFileSync(sourceBinary, outPath);
-  if (process.platform !== 'win32') {
+  if (platform !== 'win32') {
     try {
       fs.chmodSync(outPath, 0o755);
     } catch {
@@ -413,18 +501,102 @@ async function main() {
       `Target: ${target}`,
       `Archive SHA-256: ${digest}`,
       'Tauri externalBin name: binaries/node',
-      'Download: HTTPS-only + SHASUMS256 verify',
+      `Download: HTTPS-only; archive SHA-256 pinned in ${PINS_LABEL}`,
       '',
     ].join('\n'),
     'utf8',
   );
 
   const outMb = fs.statSync(outPath).size / (1024 * 1024);
-  console.log(`Staged ${path.relative(root, outPath)} (${outMb.toFixed(1)} MB)`);
-  console.log('Done. Tauri externalBin key: binaries/node');
+  log(`Staged ${path.relative(root, outPath)} (${outMb.toFixed(1)} MB)`);
+  log('Done. Tauri externalBin key: binaries/node');
+  return { skipped: false, outPath };
 }
 
-main().catch((err) => {
-  console.error(err?.stack || err);
-  process.exit(1);
-});
+/**
+ * Rewrite the pins for `version`: download every archive this script can stage, hash it, and
+ * write the digests only when each equals the one SHASUMS256.txt lists. nodejs.org serves both
+ * from one origin, so the diff still needs an independent check (the GPG-signed SHASUMS256.txt.asc).
+ */
+async function updatePins(version, options = {}, io = defaultIo) {
+  const { pinsPath = PINS_PATH, stagingRoot = DEFAULT_STAGING_ROOT } = options;
+  if (!/^\d+\.\d+\.\d+$/.test(version)) {
+    throw new Error(`--update-pins needs a Node version such as 26.15.1 (got "${version}")`);
+  }
+  const archives = Object.values(TRIPLE_TO_NODE_DIST).map((m) =>
+    distUrl(version, m.dist, m.archive),
+  );
+  io.log(`Pinning Node v${version}: downloading and hashing ${archives.length} archives…`);
+  const sumsText = await io.downloadText(archives[0].shasumsUrl);
+  fs.mkdirSync(stagingRoot, { recursive: true });
+  const sha256 = {};
+  for (const { url, fileName } of archives) {
+    const listed = expectedSha256FromSums(sumsText, fileName);
+    const archivePath = path.join(stagingRoot, fileName);
+    await io.downloadFile(url, archivePath);
+    const actual = sha256File(archivePath);
+    fs.rmSync(archivePath, { force: true });
+    if (actual !== listed) {
+      throw new Error(
+        `SHASUMS256.txt lists ${listed} for ${fileName} but the download hashes to ${actual}. ${PINS_LABEL} was not changed.`,
+      );
+    }
+    sha256[fileName] = actual;
+    io.log(`  ${actual}  ${fileName}`);
+  }
+  fs.writeFileSync(pinsPath, `${JSON.stringify({ version, sha256 }, null, 2)}\n`, 'utf8');
+  io.log(`Wrote ${PINS_LABEL}. Verify the digests against the signed SHASUMS256.txt.asc before committing.`);
+  io.log(`Then update v${version} in the bundled-node cache keys of ci.yml.`);
+}
+
+async function main(argv = process.argv.slice(2), env = process.env, io = defaultIo, paths = {}) {
+  const args = parseArgs(argv, env);
+  const { pinsPath = PINS_PATH, ...dirs } = paths;
+  if (args.updatePins !== null) {
+    await updatePins(args.updatePins, { pinsPath, stagingRoot: dirs.stagingRoot }, io);
+    return;
+  }
+  const pins = readPins(pinsPath);
+  await stageBundledNode(
+    {
+      ...dirs,
+      target: args.target || hostTriple(),
+      force: args.force,
+      version: env.NODE_BUNDLE_VERSION || pins.version,
+      pins,
+    },
+    io,
+  );
+}
+
+module.exports = {
+  PINS_PATH,
+  TRIPLE_TO_NODE_DIST,
+  assertHttpsUrl,
+  assertShasumsMatchPin,
+  distUrl,
+  downloadHttpsText,
+  downloadHttpsToFile,
+  expectedSha256FromSums,
+  extractArchive,
+  extractTar,
+  extractZipWindows,
+  hostTriple,
+  main,
+  parseArgs,
+  pinnedSha256,
+  readPins,
+  sha256File,
+  stageBundledNode,
+  updatePins,
+  verifyArchiveSha256,
+};
+
+/* v8 ignore start -- command-line entrypoint, run by `npm run ensure:node` */
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(err?.stack || err);
+    process.exit(1);
+  });
+}
+/* v8 ignore stop */

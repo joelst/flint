@@ -26,7 +26,7 @@ End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node
 |---|---|
 | Stage script | `npm run ensure:node` → `scripts/ensure-bundled-node.cjs` |
 | Binary (gitignored) | `src-tauri/binaries/node-<target-triple>[.exe]` |
-| Version pin | `NODE_BUNDLE_VERSION` (default `26.15.1`) or `src-tauri/binaries/node-<target-triple>.VERSION` after stage |
+| Version and archive hashes | `scripts/node-bundle-pins.json`. `NODE_BUNDLE_VERSION` picks another version only when that file pins it; `src-tauri/binaries/node-<target-triple>.VERSION` records the staged version |
 | App selection | Prefer bundled → fall back to PATH `node` (dev) |
 | Override (build-time) | `VITE_FLINT_NODE_RUNTIME=auto\|bundled\|path` |
 
@@ -43,6 +43,14 @@ npm run verify:bundle
 Spike A (2026-08-10): MSI ~**54 MB** / NSIS ~**38 MB** with bundled Node (~+30 / +20 MB vs pre-spike 0.3.1 artifacts). Details: [spikes/node-bundle-spike.md](./spikes/node-bundle-spike.md).
 
 **CI:** `cargo check` and Tauri builds require `src-tauri/binaries/node-<triple>` to exist (`externalBin`) and `npm run stage:koffi` to create the native-binding resource tree. Workflows run `npm run ci:deps` (not plain `npm ci`) so the Foundry native cache is restored before staging Node. Before running Cargo directly, stage both Node and koffi; `tauri dev` and `tauri build` stage koffi automatically.
+
+**Integrity:** `ensure:node` extracts an archive only when its SHA-256 equals the digest committed for it in `scripts/node-bundle-pins.json`. nodejs.org serves `SHASUMS256.txt` from the same origin as the archive, so it is only compared with the pin. A version with no pin, an archive that differs from its pin, and a `SHASUMS256.txt` that disagrees with the pin are each refused with a message naming the file. A binary already staged for the pinned version is skipped without being hashed again; `npm run ensure:node -- --force` downloads and verifies it again.
+
+**Bumping the bundled Node:**
+
+1. Run `npm run ensure:node -- --update-pins <version>` (for example `26.16.0`). It downloads all six archives, hashes them, and rewrites `scripts/node-bundle-pins.json` only when every hash equals the one `SHASUMS256.txt` lists. Both come from nodejs.org, so before committing, check the new digests against the GPG-signed `https://nodejs.org/dist/v<version>/SHASUMS256.txt.asc` (`gpg --verify SHASUMS256.txt.asc` with the keys from [nodejs/release-keys](https://github.com/nodejs/release-keys)).
+2. Change `v<version>` in the two `bundled-node-…` cache keys in `ci.yml`. `scripts/ensure-bundled-node.test.js` fails until they match the pinned version.
+3. Update any doc that names the old version, run `npm run ensure:node -- --force` and `npm run smoke:node`, and add a changeset.
 
 On Windows x64, the staging tests also load the real native binding from an
 isolated flattened resource tree without `node_modules` or `NODE_PATH`.

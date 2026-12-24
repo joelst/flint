@@ -197,6 +197,7 @@ export default defineConfig(() => ({
         'scripts/verify-ipc-contracts.cjs',
         'scripts/verify-markdown-links.cjs',
         'scripts/stage-koffi-native.cjs',
+        'scripts/ensure-bundled-node.cjs',
         'sidecar/non-generative-requests.js',
         'src/lib/non-generative-try-it.ts',
         'src/lib/request-snippets.ts',

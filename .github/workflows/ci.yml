@@ -75,7 +75,7 @@ jobs:
           path: |
             src-tauri/binaries
             runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
+          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs', 'scripts/node-bundle-pins.json') }}
 
       - name: Stage bundled Node (externalBin)
         run: npm run ensure:node
@@ -223,7 +223,7 @@ jobs:
           path: |
             src-tauri/binaries
             runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
+          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs', 'scripts/node-bundle-pins.json') }}
 
       - name: Stage bundled Node (externalBin)
         run: npm run ensure:node
