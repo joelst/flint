@@ -289,6 +289,26 @@ Because macOS builds are not signed with an Apple Developer ID certificate, down
 curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash
 ```
 
+`scripts/install-macos.sh` needs an Apple Silicon Mac on macOS 14 or later and uses only tools macOS ships. It:
+
+- installs the **latest stable release** (GitHub's `releases/latest`, which excludes drafts and prereleases). It installs a prerelease, or any other release, only when you name its tag with `--version <tag>` or `FLINT_VERSION=<tag>`, and it says when that tag is a prerelease.
+- downloads the release's `Flint_aarch64.app.tar.gz` over HTTPS only, from `https://github.com/joelst/flint/releases/download/`, and compares its SHA-256 with the `digest` GitHub publishes for that asset. On a mismatch it installs nothing and removes the download. When GitHub publishes no digest for the asset, it stops before downloading.
+- copies `Flint.app` into `/Applications` (`FLINT_INSTALL_DIR` names another existing, writable folder), replacing an existing copy, then runs `xattr -cr` on it.
+- sends `GITHUB_TOKEN`, when set, with its GitHub API requests only (to raise the anonymous rate limit), never with the download.
+
+What it does not verify:
+
+- The minisign signature (`Flint_aarch64.app.tar.gz.sig`) that Flint's in-app updater checks. The digest is GitHub's record of the file uploaded to the release: it catches a corrupted or altered download, not a file published to the release by someone with release access. Authenticity rests on who can publish releases to `joelst/flint`.
+- The script itself. The one-liner runs whatever `scripts/install-macos.sh` is on the `main` branch at that moment.
+
+To read the script before it runs, download it, read it, then run it (`--version <tag>` names a release; piped, pass it as `curl -fsSL <script URL> | bash -s -- --version <tag>`):
+
+```bash
+curl -fsSLo install-macos.sh https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh
+less install-macos.sh
+bash install-macos.sh
+```
+
 ### Manual DMG installation:
 If you manually downloaded the DMG and dragged Flint to `/Applications`:
 ```bash
