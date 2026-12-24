@@ -128,6 +128,13 @@ describe('selectEvictions — max resident cap', () => {
     expect(selectEvictions([entry('a'), entry('b')], capCfg(), NOW)).toEqual([]);
   });
 
+  it('keeps everything when the pool, or the pool plus the admitted load, only reaches the cap', () => {
+    expect(selectEvictions([entry('a')], capCfg(), NOW, { admitting: 1 })).toEqual([]);
+    const pool = [entry('kept', { priority: 'pinned', lastUsedAt: 0 }), entry('b')];
+    expect(selectEvictions(pool, capCfg(), NOW)).toEqual([]);
+    expect(aliases(selectEvictions(pool, capCfg(), NOW, { admitting: 1 }))).toEqual(['b']);
+  });
+
   it('evicts the least recently used until the pool fits', () => {
     const pool = [
       entry('newest', { lastUsedAt: NOW }),
