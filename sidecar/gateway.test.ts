@@ -2984,6 +2984,46 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
     );
   });
 
+  it.each(['/v1/rank', '/v1/systemone'])('keeps the activity lease for %s until upstream completion after client disconnect', async (path) => {
+    await new Promise(resolve => upstream.server.close(resolve));
+    const responseStarted = Promise.withResolvers<void>();
+    const completed = Promise.withResolvers<void>();
+    const events: Array<[string, string]> = [];
+    let finishResponse!: () => void;
+    let upstreamResponseClosedEarly = false;
+    upstream = await startUpstream((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"result":');
+      res.on('close', () => {
+        if (!res.writableEnded) upstreamResponseClosedEarly = true;
+      });
+      finishResponse = () => res.end('"done"}');
+      responseStarted.resolve();
+    });
+    upstream.state.loaded.add(VARIANT);
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => VARIANT,
+      onActivity: (model, phase) => { events.push([model, phase]); },
+      onAccess: completed.resolve,
+    });
+
+    const client = abortableRequest(path, validBody(path));
+    await responseStarted.promise;
+    await client.abort();
+
+    expect(upstreamResponseClosedEarly).toBe(false);
+    expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
+      events.filter(([, phase]) => phase === 'end').length + 1,
+    );
+
+    finishResponse();
+    await completed.promise;
+    expect(events.filter(([, phase]) => phase === 'start')).toHaveLength(
+      events.filter(([, phase]) => phase === 'end').length,
+    );
+  });
+
   it.each(['/v1/rank', '/v1/systemone'])('replays %s under the variant it sent when the model is evicted between the load and the forward, asking for the same task again', async (path) => {
     await startRouterUpstream();
     let loads = 0;

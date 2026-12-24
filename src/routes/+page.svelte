@@ -9451,6 +9451,7 @@ Output only the summary text, no preamble.`;
           class="nav-item"
           class:active={currentView === "models"}
           onclick={() => (currentView = "models")}
+          aria-label="Models"
           title="Models"
         >
           <span class="nav-icon" aria-hidden="true">
@@ -9518,6 +9519,7 @@ Output only the summary text, no preamble.`;
           class="nav-item"
           class:active={currentView === "settings"}
           onclick={() => (currentView = "settings")}
+          aria-label="Settings"
           title="Settings"
         >
           <span class="nav-icon" aria-hidden="true">

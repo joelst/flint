@@ -1126,7 +1126,19 @@ export function createGateway (options) {
         timeout: UPSTREAM_TIMEOUT_MS || undefined,
       });
 
+      const keepNonGenerativeWork = isNonGenerativePath(req.url);
+      let clientGone = false;
+      let responseStream = null;
       const onClientClose = () => {
+        if (res.writableEnded) return;
+        if (keepNonGenerativeWork) {
+          // A disconnected client cannot cancel native one-shot inference. Keep draining
+          // its response so the activity lease remains held until the exchange settles.
+          clientGone = true;
+          responseStream?.unpipe(res);
+          responseStream?.resume();
+          return;
+        }
         // The client gave up; generation upstream would otherwise keep burning compute.
         if (!upstream.destroyed) upstream.destroy();
       };
@@ -1146,6 +1158,7 @@ export function createGateway (options) {
       });
 
       upstream.on('response', upRes => {
+        responseStream = upRes;
         const status = upRes.statusCode ?? 502;
         const outHeaders = stripHopByHopHeaders(upRes.headers);
 
@@ -1185,6 +1198,24 @@ export function createGateway (options) {
             delete outHeaders['Content-Length'];
           }
           res.writeHead(status, outHeaders);
+          if (keepNonGenerativeWork) {
+            let completed = false;
+            const done = () => {
+              if (completed) return;
+              completed = true;
+              res.off('close', onClientClose);
+              resolve2(SENT);
+            };
+            upRes.once('end', done);
+            upRes.once('close', done);
+            upRes.once('error', () => {
+              if (!clientGone && !res.destroyed) res.destroy();
+              done();
+            });
+            if (clientGone) upRes.resume();
+            else upRes.pipe(res);
+            return;
+          }
           // Resolve only when the pipeline finishes, not when it is registered. The caller
           // brackets the activity lease around this promise, so resolving early reports the
           // model idle while it is still streaming tokens — long enough for the eviction
