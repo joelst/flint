@@ -141,10 +141,10 @@ The release job already runs in the `release` environment, and the Azure federat
 
 ## 3. Tauri updater signing key
 
-Separate from OS code signing. Required for `plugins.updater`.
+Separate from OS code signing. Required for `plugins.updater`. Run the command below from the repository root after `npm ci`, so it uses the `@tauri-apps/cli` version in `package-lock.json`; outside the project a bare `npx tauri` would download the unrelated legacy `tauri` npm package instead.
 
 ```bash
-npx tauri signer generate -w ~/.tauri/flint.key
+npm run tauri -- signer generate -w ~/.tauri/flint.key
 ```
 
 - **Never commit** the private key.
