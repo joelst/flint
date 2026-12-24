@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   buildDecisionFromForm,
   buildRankingFromForm,
+  cachedTryItVariantIds,
   DEFAULT_DECISION_QUESTIONS,
   rankingRows,
   runTryItWithPoolFence,
@@ -21,6 +22,20 @@ describe('tryItAvailability', () => {
     expect(tryItAvailability({ task: 'ranking', isCached: true })).toEqual({ kind: 'rank', disabledReason: null });
     expect(tryItAvailability({ info: { task: 'Decision' }, isCached: true }))
       .toEqual({ kind: 'decision', disabledReason: null });
+  });
+
+  it('offers only explicitly cached variant IDs and enables a cached build when the default is uncached', () => {
+    const model = {
+      task: 'ranking',
+      isCached: false,
+      variants: [
+        { id: 'rank-cpu:1', cached: true },
+        { id: 'rank-cuda:2', cached: false },
+        { id: '', cached: true },
+      ],
+    };
+    expect(cachedTryItVariantIds(model)).toEqual(['rank-cpu:1']);
+    expect(tryItAvailability(model)).toEqual({ kind: 'rank', disabledReason: null });
   });
 
   it('refuses a model that is not downloaded rather than starting a download', () => {
@@ -79,6 +94,42 @@ describe('Try it pool fence', () => {
       run: async () => { throw new Error('trial failed'); },
     })).rejects.toThrow('trial failed');
     expect(count).toBe(0);
+  });
+
+  it('refreshes pool state before releasing the fence on success and failure, preserving both errors', async () => {
+    let count = 0;
+    const order: string[] = [];
+    const begin = () => {
+      count += 1;
+      return () => { order.push(`release:${count}`); count -= 1; };
+    };
+    const refresh = async () => { order.push(`refresh:${count}`); };
+
+    await expect(runTryItWithPoolFence({
+      blocked: () => null,
+      begin,
+      run: async () => { order.push('run'); return 'ok'; },
+      refresh,
+    })).resolves.toBe('ok');
+    expect(order).toEqual(['run', 'refresh:1', 'release:1']);
+
+    const runError = new Error('trial failed');
+    const refreshError = new Error('pool refresh failed');
+    await expect(runTryItWithPoolFence({
+      blocked: () => null,
+      begin,
+      run: async () => { throw runError; },
+      refresh: async () => {
+        order.push(`failed-refresh:${count}`);
+        throw refreshError;
+      },
+    })).rejects.toMatchObject({
+      name: 'AggregateError',
+      errors: [runError, refreshError],
+    });
+    expect(count).toBe(0);
+    expect(order.at(-2)).toBe('failed-refresh:1');
+    expect(order.at(-1)).toBe('release:1');
   });
 });
 
@@ -139,6 +190,12 @@ describe('rankingRows', () => {
 
 describe('Try it panel markup', () => {
   const source = readFileSync(join(process.cwd(), 'src', 'lib', 'NonGenerativeTryIt.svelte'), 'utf8');
+
+  it('selects and passes a cached model variant to both session commands', () => {
+    expect(source).toContain('bind:value={selectedVariantId}');
+    expect(source).toContain('onRank(modelAlias, selectedVariantId || undefined, built.value)');
+    expect(source).toContain('onDecide(modelAlias, selectedVariantId || undefined, built.value)');
+  });
 
   it('announces both failures and results to a screen reader', () => {
     expect(source).toContain('class="notice try-it-error" role="alert"');

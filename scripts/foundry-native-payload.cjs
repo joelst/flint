@@ -83,20 +83,25 @@ function readMachOCurrentVersion(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 32) return null;
   if (buffer.readUInt32LE(0) !== MH_MAGIC_64) return null;
   const commandCount = buffer.readUInt32LE(16);
+  const commandBytes = buffer.readUInt32LE(20);
+  const commandEnd = 32 + commandBytes;
+  if (commandEnd > buffer.length) return null;
   let offset = 32;
+  let version = null;
   for (let i = 0; i < commandCount; i += 1) {
-    if (offset + 8 > buffer.length) return null;
+    if (offset + 8 > commandEnd) return null;
     const command = buffer.readUInt32LE(offset);
     const size = buffer.readUInt32LE(offset + 4);
-    if (size < 8 || offset + size > buffer.length) return null;
+    if (size < 8 || offset + size > commandEnd) return null;
     if (command === LC_ID_DYLIB) {
       if (size < 24) return null;
       const packed = buffer.readUInt32LE(offset + 16);
-      return `${packed >>> 16}.${(packed >>> 8) & 0xff}.${packed & 0xff}`;
+      version = `${packed >>> 16}.${(packed >>> 8) & 0xff}.${packed & 0xff}`;
     }
     offset += size;
   }
-  return null;
+  if (offset !== commandEnd) return null;
+  return version;
 }
 
 /** Windows: the FileVersion resource. macOS: the ONNX Runtime install-name version. Else not checked. */

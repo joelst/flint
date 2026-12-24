@@ -2856,18 +2856,18 @@ export type DecisionRequest = Omit<FoundryDecisionRequest, 'model'>;
  * checked with the sidecar's own rules first, so a malformed one fails here instead of after
  * the model has been loaded.
  */
-export async function rankCandidates(model: string, request: RankingRequest): Promise<RankingResult> {
+export async function rankCandidates(model: string, request: RankingRequest, variantId?: string): Promise<RankingResult> {
   const problem = rankingPayloadError(request);
   if (problem) throw new Error(`Cannot rank: ${problem}.`);
-  const res = await send('rankCandidates', { model, ...request });
+  const res = await send('rankCandidates', { ...request, model, ...(variantId !== undefined ? { variantId } : {}) });
   return res.result as RankingResult;
 }
 
 /** Answer typed questions (choice, score or noul) with a Foundry Local `decision` model (SDK 2.5.0+). */
-export async function decide(model: string, request: DecisionRequest): Promise<DecisionResult> {
+export async function decide(model: string, request: DecisionRequest, variantId?: string): Promise<DecisionResult> {
   const problem = decisionPayloadError(request);
   if (problem) throw new Error(`Cannot decide: ${problem}.`);
-  const res = await send('decide', { model, ...request });
+  const res = await send('decide', { ...request, model, ...(variantId !== undefined ? { variantId } : {}) });
   return res.result as DecisionResult;
 }
 

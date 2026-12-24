@@ -13,7 +13,7 @@
   import TranscriptViewToggle from "$lib/TranscriptViewToggle.svelte";
   import TranscriptSegmentTime from "$lib/TranscriptSegmentTime.svelte";
   import NonGenerativeTryIt from "$lib/NonGenerativeTryIt.svelte";
-  import { runTryItWithPoolFence, tryItAvailability } from "$lib/non-generative-try-it";
+  import { cachedTryItVariantIds, runTryItWithPoolFence, tryItAvailability } from "$lib/non-generative-try-it";
   import { unsupportedFrequencyPenaltyMessage } from "../../sidecar/chat-parameter-policy.js";
   import type { Conversation } from "$lib/ConversationSidebar.svelte";
   import {
@@ -6711,6 +6711,7 @@ updateStateFromSdk();
       blocked: blockedByExclusivePoolRun,
       begin: beginPoolMutation,
       run: operation,
+      refresh: pollPoolStatus,
     });
   }
 
@@ -10496,6 +10497,7 @@ Output only the summary text, no preamble.`;
                 {@const detailModel = state.models.find((m: any) => m.alias === modelDetailsAlias)}
                 {#if detailModel}
                   {@const tryIt = tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy })}
+                  {@const tryItVariants = cachedTryItVariantIds(detailModel)}
                   <div
                     class="model-modal-overlay"
                     role="presentation"
@@ -10602,9 +10604,10 @@ Output only the summary text, no preamble.`;
                             <NonGenerativeTryIt
                               kind={tryIt.kind}
                               modelAlias={detailModel.alias}
+                              cachedVariantIds={tryItVariants}
                               disabledReason={tryIt.disabledReason}
-                              onRank={(model, request) => runTryItPoolMutation(() => rankCandidates(model, request))}
-                              onDecide={(model, request) => runTryItPoolMutation(() => decide(model, request))}
+                              onRank={(model, variantId, request) => runTryItPoolMutation(() => rankCandidates(model, request, variantId))}
+                              onDecide={(model, variantId, request) => runTryItPoolMutation(() => decide(model, request, variantId))}
                             />
                           {/key}
                         {/if}

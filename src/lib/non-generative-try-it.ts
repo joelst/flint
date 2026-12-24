@@ -9,6 +9,7 @@ interface TryItModel {
   task?: unknown;
   info?: { task?: unknown } | null;
   isCached?: boolean;
+  variants?: Array<{ id?: unknown; cached?: unknown }>;
 }
 
 interface TryItAvailability {
@@ -20,6 +21,18 @@ interface TryItAvailability {
 /** The task names SDK 2.5.0 sessions accept. Older runtimes called them text-ranking and typed-decision. */
 const EXECUTABLE_TASKS: Record<string, TryItKind> = { ranking: 'rank', decision: 'decision' };
 const LEGACY_TASKS: Record<string, string> = { 'text-ranking': 'ranking', 'typed-decision': 'decision' };
+
+/** Catalog variants are the authoritative selectable builds for non-generative trials. */
+export function cachedTryItVariantIds(model: TryItModel): string[] {
+  if (!Array.isArray(model.variants)) return [];
+  const ids: string[] = [];
+  for (const variant of model.variants) {
+    if (variant?.cached === true && typeof variant.id === 'string' && variant.id.trim()) {
+      ids.push(variant.id);
+    }
+  }
+  return ids;
+}
 
 /**
  * Decide whether a model offers Try it and whether it can run now. Only the exact SDK 2.5.0
@@ -41,7 +54,7 @@ export function tryItAvailability(
   }
   const kind = EXECUTABLE_TASKS[task] ?? null;
   if (!kind) return { kind: null, disabledReason: null };
-  if (model.isCached !== true) {
+  if (model.isCached !== true && cachedTryItVariantIds(model).length === 0) {
     return { kind, disabledReason: 'Download this model first; Try it does not start downloads.' };
   }
   if (options.benchmarkActive) {
@@ -58,12 +71,41 @@ export async function runTryItWithPoolFence<T>(options: {
   blocked: () => string | null;
   begin: () => () => void;
   run: () => Promise<T>;
+  refresh?: () => Promise<void>;
 }): Promise<T> {
   const reason = options.blocked();
   if (reason) throw new Error(reason);
   const release = options.begin();
   try {
-    return await options.run();
+    let result!: T;
+    let runFailed = false;
+    let runError: unknown;
+    try {
+      result = await options.run();
+    } catch (error) {
+      runFailed = true;
+      runError = error;
+    }
+
+    let refreshFailed = false;
+    let refreshError: unknown;
+    try {
+      if (options.refresh) await options.refresh();
+    } catch (error) {
+      refreshFailed = true;
+      refreshError = error;
+    }
+
+    if (runFailed && refreshFailed) {
+      const message = (error: unknown) => error instanceof Error ? error.message : String(error);
+      throw new AggregateError(
+        [runError, refreshError],
+        `Try it failed: ${message(runError)}; pool refresh failed: ${message(refreshError)}.`,
+      );
+    }
+    if (runFailed) throw runError;
+    if (refreshFailed) throw refreshError;
+    return result;
   } finally {
     release();
   }

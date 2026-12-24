@@ -283,8 +283,8 @@ const FIELD_TYPES = {
   cancelChatRequest: { requestId: 'number' },
   transcribeAudio:   { audioBase64: 'string', mimeType: 'non-empty-string', fileName: 'non-empty-string', model: 'non-empty-string', language: 'non-empty-string' },
   embedTexts:        { model: 'non-empty-string', inputs: 'array' },
-  rankCandidates:    { model: 'non-empty-string', answers: 'array', question: 'string', temperature: 'number' },
-  decide:            { model: 'non-empty-string', temperature: 'number' },
+  rankCandidates:    { model: 'non-empty-string', variantId: 'non-empty-string', answers: 'array', question: 'string', temperature: 'number' },
+  decide:            { model: 'non-empty-string', variantId: 'non-empty-string', temperature: 'number' },
   ensureAccelerators: { rebuildBroken: 'boolean' },
   inspectModelFolder: { folderPath: 'non-empty-string' },
   importModelFolder: { folderPath: 'non-empty-string', name: 'non-empty-string' },
@@ -333,8 +333,8 @@ const COMMAND_SCHEMA = {
   cancelChatRequest:  { required: ['requestId'], optional: [] },
   transcribeAudio:    { required: ['audioBase64', 'mimeType', 'fileName', 'model', 'language'], optional: ['temperature', 'preferredEp'] },
   embedTexts:         { required: ['model', 'inputs'], optional: [] },
-  rankCandidates:     { required: ['model', 'answers'], optional: ['question', 'context', 'temperature'] },
-  decide:             { required: ['model', 'questions'], optional: ['state', 'temperature'] },
+  rankCandidates:     { required: ['model', 'answers'], optional: ['variantId', 'question', 'context', 'temperature'] },
+  decide:             { required: ['model', 'questions'], optional: ['variantId', 'state', 'temperature'] },
   getEps:             { required: [], optional: [] },
   ensureAccelerators: { required: [], optional: ['rebuildBroken'] },
   getVisionModels:    { required: [], optional: [] },
@@ -5168,12 +5168,12 @@ rl.on('line', async (line) => {
       const modelAlias = payload.model;
       const nonGenerativeTs = Date.now();
       let nonGenerativeOk = false;
-      const nonGenerativeBooking = noteActivity(modelAlias, 'start');
-      if (!nonGenerativeBooking) {
-        throw new Error(`Cannot use ${modelAlias} while it is being unloaded or deleted. Retry shortly.`);
-      }
+      let nonGenerativeBooking = null;
+      const activityModelName = payload.variantId || modelAlias;
       // The lease and the access-log entry cover native settlement and session disposal,
-      // which both happen inside the client before it resolves or rejects.
+      // which both happen inside the client before it resolves or rejects. When a specific
+      // build is requested, book its variant ID: activity accounting defers the old resident
+      // alias until that build is loaded, so this request cannot block its own variant switch.
       try {
         const sdkModule = await getFoundrySdkModule();
         const sessionClass = isRank ? 'RankingSession' : 'DecisionSession';
@@ -5184,7 +5184,11 @@ rl.on('line', async (line) => {
             `The installed Foundry Local runtime has no ${sessionClass}; SDK 2.5.0 or newer is required.`,
           );
         }
-        const poolEntry = await ensureModel(modelAlias, undefined, undefined, {
+        nonGenerativeBooking = noteActivity(activityModelName, 'start');
+        if (!nonGenerativeBooking) {
+          throw new Error(`Cannot use ${modelAlias} while it is being unloaded or deleted. Retry shortly.`);
+        }
+        const poolEntry = await ensureModel(modelAlias, payload.variantId, undefined, {
           requireCached: true,
           requireTask: isRank ? 'ranking' : 'decision',
         });
@@ -5206,7 +5210,7 @@ rl.on('line', async (line) => {
         });
         reply({ ok: true, result });
       } finally {
-        noteActivity(modelAlias, 'end', nonGenerativeBooking);
+        if (nonGenerativeBooking) noteActivity(activityModelName, 'end', nonGenerativeBooking);
         appendAccessLog({
           ts: nonGenerativeTs,
           type: isRank ? 'rank' : 'decision',

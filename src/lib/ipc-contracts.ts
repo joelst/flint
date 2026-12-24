@@ -104,8 +104,8 @@ export type SidecarCommand =
   | { cmd: 'cancelChatRequest'; requestId: number }
   | { cmd: 'transcribeAudio'; audioBase64: string; mimeType: string; fileName: string; model: string; language: string; temperature?: number; preferredEp?: string }
   | { cmd: 'embedTexts'; model: string; inputs: string[] }
-  | { cmd: 'rankCandidates'; model: string; answers: string[]; question?: string; context?: unknown; temperature?: number }
-  | { cmd: 'decide'; model: string; questions: Record<string, unknown>; state?: unknown; temperature?: number }
+  | { cmd: 'rankCandidates'; model: string; variantId?: string; answers: string[]; question?: string; context?: unknown; temperature?: number }
+  | { cmd: 'decide'; model: string; variantId?: string; questions: Record<string, unknown>; state?: unknown; temperature?: number }
   | { cmd: 'getEps' }
   | { cmd: 'ensureAccelerators'; rebuildBroken?: boolean }
   | { cmd: 'getVisionModels' }

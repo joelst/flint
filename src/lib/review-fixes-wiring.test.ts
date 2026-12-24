@@ -223,8 +223,10 @@ describe('review fixes wired into the page', () => {
     const trial = slice('function runTryItPoolMutation', 'async function unloadModel(');
     expect(trial).toContain('blocked: blockedByExclusivePoolRun');
     expect(trial).toContain('begin: beginPoolMutation');
-    expect(page.includes('runTryItPoolMutation(() => rankCandidates(model, request))')).toBe(true);
-    expect(page.includes('runTryItPoolMutation(() => decide(model, request))')).toBe(true);
+    expect(trial).toContain('refresh: pollPoolStatus');
+    expect(page.includes('runTryItPoolMutation(() => rankCandidates(model, request, variantId))')).toBe(true);
+    expect(page.includes('runTryItPoolMutation(() => decide(model, request, variantId))')).toBe(true);
+    expect(page).toContain('cachedTryItVariantIds(detailModel)');
     const slot = slice('function resolveSlotTarget', 'function slotTargetLabel');
     expect(slot).toContain('publishedAccelerationKind(');
     expect(slot).not.toContain('openvino');

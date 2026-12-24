@@ -54,6 +54,7 @@ import {
 
 /** Upstream is on loopback, so a long timeout only ever means the model is thinking. */
 const UPSTREAM_TIMEOUT_MS = 0; // no timeout: generation can legitimately run for minutes
+const DEFAULT_NON_GENERATIVE_BODY_TIMEOUT_MS = 30_000; // body intake only; inference remains unbounded
 const MULTIPART_MODEL_PEEK_BYTES = 16 * 1024;
 const MULTIPART_MODEL_MAX_CHARS = 256;
 // Usage is a small top-level object in OpenAI chat responses. Keep its independent
@@ -219,6 +220,7 @@ function extractLeadingMultipartModel (body, boundary, ended = false) {
  * @param {number} [options.maxBufferedBody]
  * @param {number} [options.maxBufferedResponse]
  * @param {number} [options.bufferedResponseTimeoutMs]
+ * @param {number} [options.nonGenerativeBodyTimeoutMs]
  */
 export function createGateway (options) {
   const {
@@ -241,6 +243,7 @@ export function createGateway (options) {
     maxBufferedBody = DEFAULT_MAX_BUFFERED_BODY,
     maxBufferedResponse = DEFAULT_MAX_BUFFERED_RESPONSE,
     bufferedResponseTimeoutMs = DEFAULT_BUFFERED_RESPONSE_TIMEOUT_MS,
+    nonGenerativeBodyTimeoutMs = DEFAULT_NON_GENERATIVE_BODY_TIMEOUT_MS,
   } = options;
   if (typeof maxBufferedResponse !== 'number'
       || !Number.isFinite(maxBufferedResponse)
@@ -257,9 +260,15 @@ export function createGateway (options) {
       || bufferedResponseTimeoutMs < 0) {
     throw new RangeError('bufferedResponseTimeoutMs must be a finite non-negative number.');
   }
+  if (typeof nonGenerativeBodyTimeoutMs !== 'number'
+      || !Number.isFinite(nonGenerativeBodyTimeoutMs)
+      || nonGenerativeBodyTimeoutMs <= 0) {
+    throw new RangeError('nonGenerativeBodyTimeoutMs must be a finite positive number.');
+  }
   const bufferedBodyLimit = Math.floor(maxBufferedBody);
   const bufferedResponseLimit = Math.floor(maxBufferedResponse);
   const bufferedResponseTimeout = Math.floor(bufferedResponseTimeoutMs);
+  const nonGenerativeBodyTimeout = Math.max(1, Math.floor(nonGenerativeBodyTimeoutMs));
 
   // Keep-alive to upstream: without it every request pays a fresh TCP handshake, and a
   // busy client can exhaust ephemeral ports with sockets stuck in TIME_WAIT.
@@ -381,7 +390,7 @@ export function createGateway (options) {
     await previous;
     try {
       if (gen !== generation || res.destroyed || res.writableEnded) return ABORTED;
-      const body = await maybeBufferBody(req, res, mayAutoload);
+      const body = await maybeBufferBody(req, res, mayAutoload, nonGenerativeBodyTimeout);
       if (body === ABORTED) return ABORTED;
       const prepared = body === null ? null : await prepareNonGenerative(req, res, body);
       return prepared === ABORTED
@@ -667,6 +676,10 @@ export function createGateway (options) {
           'invalid_request_error',
         );
       }
+      if (target.variantId && !setActivityModel(target.variantId)) {
+        respondUnloading(req, res, target.variantId);
+        return SENT;
+      }
       try {
         loadedId = await loadOnce(target.alias, target.variantId, {
           requireTask: nonGenerativeTask(req.url),
@@ -867,7 +880,7 @@ export function createGateway (options) {
    * lease. Other JSON requests are buffered only when this caller may autoload and replay them.
    * @returns {Promise<string|null|typeof ABORTED>}
    */
-  function maybeBufferBody (req, res, mayAutoload) {
+  function maybeBufferBody (req, res, mayAutoload, bodyTimeoutMs = 0) {
     const contentType = Array.isArray(req.headers['content-type'])
       ? req.headers['content-type'][0]
       : req.headers['content-type'];
@@ -936,9 +949,16 @@ export function createGateway (options) {
       const chunks = [];
       let size = 0;
       let done = false;
-      const finish = value => { if (!done) { done = true; resolve2(value); } };
+      let timer = null;
+      const finish = value => {
+        if (done) return;
+        done = true;
+        if (timer) clearTimeout(timer);
+        resolve2(value);
+      };
 
       req.on('data', chunk => {
+        if (done) return;
         size += chunk.length;
         if (size > bufferedBodyLimit) {
           // Undeclared oversize. The stream is already partly consumed, so it can no
@@ -961,6 +981,16 @@ export function createGateway (options) {
       req.on('end', () => finish(Buffer.concat(chunks).toString('utf8')));
       req.on('error', () => finish(ABORTED));
       req.on('aborted', () => finish(ABORTED));
+      if (bodyTimeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (!res.destroyed && !res.writableEnded && !res.headersSent) {
+            res.writeHead(408, { 'content-type': 'application/json', connection: 'close' });
+            res.end(openAiError('Request body timed out.', 'invalid_request_error'));
+          }
+          finish(ABORTED);
+          req.pause();
+        }, bodyTimeoutMs);
+      }
     });
   }
 

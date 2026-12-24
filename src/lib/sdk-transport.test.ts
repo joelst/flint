@@ -292,6 +292,25 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('non-generative SDK calls', () => {
+  it('forwards the selected cached variant with a ranking request', async () => {
+    const sdk = await loadSdk();
+    await completeInitialization(sdk);
+
+    const ranking = sdk.rankCandidates('rank-model', { question: 'q', answers: ['a'] }, 'rank-model-cpu:1');
+    const id = await waitForWrite('rankCandidates');
+    const frame = JSON.parse(harness.writes.find((line) => JSON.parse(line).id === id)!);
+
+    expect(frame.model).toBe('rank-model');
+    expect(frame.variantId).toBe('rank-model-cpu:1');
+    expect(frame.question).toBe('q');
+    expect(frame.answers).toEqual(['a']);
+
+    harness.emitStdout({ id, result: {} });
+    await expect(ranking).resolves.toEqual({});
+  });
+});
+
 describe('sidecar stderr classification', () => {
   it('logs sidecar reply metadata without exposing response payloads', async () => {
     const sdk = await loadSdk();

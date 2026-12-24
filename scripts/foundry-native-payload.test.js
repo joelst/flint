@@ -262,6 +262,18 @@ describe('Foundry native payload manifest', () => {
     expect(readMachOCurrentVersion(truncated)).toBeNull();
   });
 
+  it('bounds Mach-O commands by the header-declared load-command region', () => {
+    const tooSmall = machODylib('1.32.0');
+    tooSmall.writeUInt32LE(31, 20);
+    expect(readMachOCurrentVersion(tooSmall)).toBeNull();
+
+    const tooLarge = machODylib('1.32.0');
+    tooLarge.writeUInt32LE(tooLarge.readUInt32LE(20) + 8, 20);
+    expect(readMachOCurrentVersion(tooLarge)).toBeNull();
+
+    expect(readMachOCurrentVersion(machODylib('1.32.0'))).toBe('1.32.0');
+  });
+
   it.each([0, 7])('rejects a Mach-O load command declaring a %i-byte size', (size) => {
     const buffer = machODylib('1.32.0');
     buffer.writeUInt32LE(size, 36);

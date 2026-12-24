@@ -2565,6 +2565,52 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
   );
   const knownModel = async (id: string) => (id === MODEL ? { alias: MODEL, variantId: null } : null);
 
+  it('times out a stalled non-generative upload and releases the validation slot', async () => {
+    await startRouterUpstream();
+    upstream.state.loaded.add(VARIANT);
+    gateway = await startGateway({
+      resolve: knownModel,
+      getLoadedModel: async () => VARIANT,
+      nonGenerativeBodyTimeoutMs: 120,
+    });
+
+    const status = await new Promise<number>((resolve, reject) => {
+      let interval: NodeJS.Timeout;
+      const deadline = setTimeout(() => {
+        clearInterval(interval);
+        req.destroy();
+        reject(new Error('The incomplete upload did not time out.'));
+      }, 2000);
+      const req = http.request({
+        host: '127.0.0.1',
+        port: gateway.publicPort,
+        path: '/v1/rank',
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': '100000',
+        },
+      }, (res) => {
+        clearTimeout(deadline);
+        clearInterval(interval);
+        res.resume();
+        res.once('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.once('error', (error) => {
+        clearTimeout(deadline);
+        clearInterval(interval);
+        reject(error);
+      });
+      req.write('{');
+      interval = setInterval(() => req.write(' '), 20);
+    });
+
+    expect(status).toBe(408);
+    expect(upstream.state.hits).toHaveLength(0);
+    expect((await post('/v1/rank', validBody('/v1/rank'))).status).toBe(200);
+    expect(upstream.state.hits).toHaveLength(1);
+  });
+
   it.each(['/v1/rank', '/v1/systemone'])('parses a small %s body once before lookup', async (path) => {
     await startRouterUpstream();
     upstream.state.loaded.add(VARIANT);
@@ -2881,9 +2927,14 @@ describe('gateway ranking and decision routes (SDK 2.5.0)', () => {
     await startRouterUpstream();
     const events: Array<[string, string]> = [];
     gateway = await startGateway({
-      resolve: knownModel,
+      resolve: async (id) => id === MODEL ? { alias: MODEL, variantId: VARIANT } : null,
       getLoadedModel: async () => null,
-      load: async () => { upstream.state.loaded.add(VARIANT); return VARIANT; },
+      load: async () => {
+        expect(events).toContainEqual([MODEL, 'end']);
+        expect(events).toContainEqual([VARIANT, 'start']);
+        upstream.state.loaded.add(VARIANT);
+        return VARIANT;
+      },
       onActivity: (model, phase) => { events.push([model, phase]); },
     });
     expect((await post(path, validBody(path))).status).toBe(200);

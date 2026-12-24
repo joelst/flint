@@ -11,17 +11,20 @@
   let {
     kind,
     modelAlias,
+    cachedVariantIds = [],
     disabledReason = null,
     onRank,
     onDecide,
   }: {
     kind: TryItKind;
     modelAlias: string;
+    cachedVariantIds?: string[];
     disabledReason?: string | null;
-    onRank: (model: string, request: RankingRequest) => Promise<RankingResult>;
-    onDecide: (model: string, request: DecisionRequest) => Promise<DecisionResult>;
+    onRank: (model: string, variantId: string | undefined, request: RankingRequest) => Promise<RankingResult>;
+    onDecide: (model: string, variantId: string | undefined, request: DecisionRequest) => Promise<DecisionResult>;
   } = $props();
 
+  let selectedVariantId = $state(cachedVariantIds[0] ?? "");
   let question = $state("");
   let candidates = $state("");
   let context = $state("");
@@ -31,6 +34,12 @@
   let error = $state<string | null>(null);
   let rankResult = $state<RankingResult | null>(null);
   let decisionResult = $state<DecisionResult | null>(null);
+
+  $effect(() => {
+    if (!cachedVariantIds.includes(selectedVariantId)) {
+      selectedVariantId = cachedVariantIds[0] ?? "";
+    }
+  });
 
   async function run() {
     if (busy || disabledReason) return;
@@ -42,11 +51,11 @@
       if (kind === "rank") {
         const built = buildRankingFromForm({ question, candidates, context });
         if (!built.ok) throw new Error(built.error);
-        rankResult = await onRank(modelAlias, built.value);
+        rankResult = await onRank(modelAlias, selectedVariantId || undefined, built.value);
       } else {
         const built = buildDecisionFromForm({ questions, state: decisionState });
         if (!built.ok) throw new Error(built.error);
-        decisionResult = await onDecide(modelAlias, built.value);
+        decisionResult = await onDecide(modelAlias, selectedVariantId || undefined, built.value);
       }
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -75,6 +84,17 @@
       session, not the chat path.
     {/if}
   </p>
+
+  {#if cachedVariantIds.length > 0}
+    <label>
+      Cached variant
+      <select bind:value={selectedVariantId} disabled={busy}>
+        {#each cachedVariantIds as variantId (variantId)}
+          <option value={variantId}>{variantId}</option>
+        {/each}
+      </select>
+    </label>
+  {/if}
 
   {#if kind === "rank"}
     <label>

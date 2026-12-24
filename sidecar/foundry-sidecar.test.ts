@@ -2935,6 +2935,12 @@ describe('foundry-sidecar command schema validation', () => {
       .toMatch(/exactly 1/);
     expect(String((await ask(56, { cmd: 'decide', model: 'm', questions: { q: { type: 'choice', criteria: {} } } })).error))
       .toMatch(/1 to 255/);
+    expect(String((await ask(59, {
+      cmd: 'rankCandidates', model: 'm', answers: ['a'], variantId: 7,
+    })).error)).toMatch(/variantId.*non-empty string/);
+    expect(String((await ask(60, {
+      cmd: 'rankCandidates', model: 'm', answers: ['a'], variantId: 'm-variant:1',
+    })).error)).toMatch(/not initialized/);
 
     const uninitRank = await ask(57, { cmd: 'rankCandidates', model: 'm', answers: ['a'] });
     expect(String(uninitRank.error)).toMatch(/not initialized/);
@@ -5963,6 +5969,7 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       "    this.info = { task: alias === 'fake-decision' ? 'decision' : alias === 'fake-legacy' ? 'text-ranking' : alias === 'fake-chat' ? 'chat-completion' : 'ranking' };",
       "    this.isCached = alias !== 'fake-uncached';",
       '  }',
+      "  selectVariant(variant) { this.id = variant.id; note('variant-selected:' + variant.id); }",
       // `fake-unconfirmed` loads without error but never reports itself loaded.
       "  async load() { note('model-loaded:' + this.alias); this.loaded = this.alias !== 'fake-unconfirmed'; }",
       // While the hold file exists a native unload does not finish, so a test can keep the
@@ -6009,6 +6016,7 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       "    const rows = () => ['fake-model', 'fake-decision', 'fake-chat', 'fake-unconfirmed', 'fake-unknown'].map((alias) => ({ alias, id: alias + '-variant:1', variants: [{ id: alias + '-variant:1', isCached: true }] }));",
       '    this.catalog = {',
       '      getModel: async (alias) => new FakeModel(alias),',
+      "      getModelVariant: async (id) => ({ id, info: { task: id.includes('decision') ? 'decision' : 'ranking' }, isCached: true }),",
       '      getModels: async () => rows(),',
       '      getCachedModels: async () => rows().map(({ alias, id }) => ({ alias, id })),',
       '    };',
@@ -6093,6 +6101,27 @@ describe('rankCandidates and decide sessions (SDK 2.5.0)', () => {
       'rank:{"answers":["a","b"],"question":"which?"}',
       'rank-session-disposed',
     ]);
+  }, 30000);
+
+  it('loads the explicitly selected cached variant for a ranking session', async () => {
+    await startSidecar('sessions');
+    const loaded = reply(2);
+    send({ id: 2, cmd: 'load', alias: 'fake-model' });
+    expect((await loaded).ok).toBe(true);
+
+    const ranked = reply(3);
+    send({
+      id: 3,
+      cmd: 'rankCandidates',
+      model: 'fake-model',
+      variantId: 'fake-model-variant:1',
+      answers: ['a'],
+    });
+    const res = await ranked;
+    expect(res.ok).toBe(true);
+    expect(events()).toContain('model-unloaded:fake-model');
+    expect(events()).toContain('variant-selected:fake-model-variant:1');
+    expect(events()).toContain('rank-session-created:fake-model-variant:1');
   }, 30000);
 
   it('decides through a DecisionSession and does not send the model name in the request body', async () => {
