@@ -18,8 +18,8 @@ Linux is not a release target.
 
 1. Start the local service from **Diagnostics**.
 2. The **client URL** is usually `http://127.0.0.1:<port>/v1`. Copy it from Diagnostics or About.
-3. **Bind address** (Settings → Network) is where the gateway listens. Apply & restart after changes.
-4. Non-loopback bind exposes the service on the network and asks for confirmation.
+3. **Bind address** (Settings → Network) is where the gateway listens. Apply & restart after changes. A loopback bind answers `421 Misdirected Request` to any Host that is not `localhost`, a `*.localhost` name, a `127.x.x.x` address or `[::1]` (DNS-rebinding protection). Only the host part is checked, so a reverse proxy or tunnel in front of it must rewrite Host to a loopback name.
+4. Non-loopback bind exposes the service on the network without authentication and asks for confirmation. It serves any Host, and starts a model on demand only for a caller on this computer that is addressed by a loopback name.
 5. WSL2 NAT cannot reach host `127.0.0.1`. Settings → Network → WSL clients can enable mirrored networking.
 
 Stop / Stop & Unload withdraws the endpoint. A Stop acknowledgement is not proof the native listener has gone quiet. **Stop service** withdraws HTTP availability only; **Stop & Unload** additionally fences new work and unloads models once admitted work and eviction finish.

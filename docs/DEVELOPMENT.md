@@ -143,6 +143,7 @@ shared hotspots, and the `npm run verify:ipc-contracts` check.
 
 - **Bind address** (Settings → Network) controls which interface the service *listens* on (`127.0.0.1`, `0.0.0.0`, or a custom IP).
 - **Client / Integrations URL** (`sharedEndpoint`) is usually `http://127.0.0.1:<port>/v1` so this app and local tools connect over loopback even when the service is bound to all interfaces. WSL2 NAT clients should follow **Settings → Network → WSL clients** for mirrored networking or the manual Windows host-address setup; LAN clients should use the machine's LAN IP.
+- A loopback bind answers `421` to any Host that is not loopback; a bind other machines can reach serves any Host but autoloads only for a loopback caller addressed by a loopback Host (`sidecar/gateway.js`, `sidecar/gateway-http.js`). A client behind a reverse proxy or tunnel must send a loopback Host to a loopback bind.
 - Use **Apply & restart** after changing port or bind so the sidecar re-creates the Foundry manager with the new `webServiceUrls`.
 
 ### Why a sidecar?

@@ -45,6 +45,8 @@ import {
   rewriteStatusEndpoints,
   formatPublicEndpoint,
   isLoopbackAddress,
+  isLoopbackBindAddress,
+  requestHostsAreLoopback,
   isContentType,
   isJsonContentType,
   DEFAULT_BUFFERED_RESPONSE_TIMEOUT_MS,
@@ -187,7 +189,10 @@ function extractLeadingMultipartModel (body, boundary, ended = false) {
 /**
  * @param {object} options
  * @param {number} options.publicPort        port clients connect to
- * @param {string} options.bindAddress       interface to listen on
+ * @param {string} options.bindAddress       interface to listen on. On a loopback bind (a
+ *        127.0.0.0/8 literal, `::1`, `localhost`) every request must carry only loopback Host
+ *        values, otherwise it is refused with 421 before anything else runs; any other bind
+ *        accepts every Host and is unauthenticated.
  * @param {number} options.upstreamPort      loopback port Foundry was started on
  * @param {(id: string) => Promise<{alias: string, variantId: string|null}|null>} options.resolve
  * @param {(alias: string, variantId: string|null, options?: { requireTask?: string, isWanted?: () => boolean }) => Promise<string|null|void>} options.load
@@ -217,7 +222,9 @@ function extractLeadingMultipartModel (body, boundary, ended = false) {
  *        atomically admits a request and returns its completion callback; null rejects it
  * @param {string|(() => string)} [options.admissionDeniedMessage]
  * @param {boolean} [options.autoload]       default true
- * @param {boolean} [options.loopbackOnlyAutoload] default true
+ * @param {boolean} [options.loopbackOnlyAutoload] default true: autoload needs a loopback remote
+ *        address and a loopback Host name, so a page that rebinds a name to loopback cannot
+ *        start a model on a bind that accepts any Host
  * @param {number} [options.maxBufferedBody]
  * @param {number} [options.maxBufferedResponse]
  * @param {number} [options.bufferedResponseTimeoutMs]
@@ -270,6 +277,7 @@ export function createGateway (options) {
   const bufferedResponseLimit = Math.floor(maxBufferedResponse);
   const bufferedResponseTimeout = Math.floor(bufferedResponseTimeoutMs);
   const nonGenerativeBodyTimeout = Math.max(1, Math.floor(nonGenerativeBodyTimeoutMs));
+  const loopbackBind = isLoopbackBindAddress(bindAddress);
 
   // Keep-alive to upstream: without it every request pays a fresh TCP handshake, and a
   // busy client can exhaust ephemeral ports with sockets stuck in TIME_WAIT.
@@ -469,6 +477,15 @@ export function createGateway (options) {
   }
 
   async function handleRequest (req, res) {
+    // A page can point a name it controls at loopback (DNS rebinding) and then read or drive
+    // this endpoint as its own origin, so on a loopback bind the Host must name loopback. The
+    // check is first: nothing is admitted, leased, looked up, loaded or forwarded for it.
+    if (loopbackBind && !requestHostsAreLoopback(req.rawHeaders)) {
+      res.writeHead(421, { 'content-type': 'application/json', connection: 'close' });
+      res.end(openAiError('This endpoint is bound to the loopback interface and answers only requests addressed to localhost, a 127.0.0.0/8 address or [::1].', 'invalid_request_error'));
+      req.resume();
+      return;
+    }
     const completeAdmission = admitRequest?.();
     if (admitRequest && !completeAdmission) {
       const denied = typeof admissionDeniedMessage === 'function'
@@ -1137,10 +1154,14 @@ export function createGateway (options) {
     });
   }
 
-  /** Autoload is a remotely triggerable memory allocation, so keep it to local callers. */
+  /**
+   * Autoload is a remotely triggerable memory allocation, so keep it to local callers. A
+   * loopback remote address is not enough on its own: a page that rebinds its own name to
+   * loopback connects from loopback too, so the Host must name loopback as well.
+   */
   function autoloadAllowedFor (req) {
     if (!loopbackOnlyAutoload) return true;
-    return isLoopbackAddress(req.socket?.remoteAddress);
+    return isLoopbackAddress(req.socket?.remoteAddress) && requestHostsAreLoopback(req.rawHeaders);
   }
 
   /**
