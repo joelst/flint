@@ -1,7 +1,7 @@
 # Flint reliability execution plan
 
-**Status:** **0.10.0** is the current published stable release. **0.11.0** is
-the next release and targets SDK 2.5.0 / real-BYOM qualification below. The external
+**Status:** **0.11.0** is the current published stable release. The next release
+targets SDK 2.5.0 / real-BYOM qualification below. The external
 Llama 3.2 3B ONNX GenAI model has passed CPU registration, IPC chat, and
 buffered/streaming gateway chat on SDK 2.4.0, both as a metadata-free copy and
 as a metadata-bearing link, with unchanged source hashes and confirmed shutdown.
@@ -14,11 +14,11 @@ evidence remain. No 1.0 date until the remaining process gates in
 
 **Release ownership:** [CHANGELOG.md](../CHANGELOG.md) owns version assignments and release history. [RELEASE_ROADMAP.md](../RELEASE_ROADMAP.md) owns the forward plan through 1.0 and the 1.0 release bar. This document owns 1.0 implementation sequencing and acceptance gates. [BACKLOG.md](./BACKLOG.md) holds deferred and post-1.0 work.
 
-## 0.11.0 SDK/BYOM release preparation
+## SDK/BYOM release preparation
 
 ### SDK 2.5.0 and real BYOM shipping plan
 
-**Target:** 0.11.0 pins `foundry-local-sdk` and the matching native core at
+**Target:** The next SDK/BYOM release pins `foundry-local-sdk` and the matching native core at
 **2.5.0** exact. The pin is inclusive: the release qualifies the behavior
 shipped from 2.1.0 through the surfaces this package still supports. The
 deprecated OpenAI client constructors stay out. Ranking sessions and typed
@@ -36,8 +36,11 @@ packaging qualification is on 2.4.0, with focused 2.4.1 rechecks below. The
 2.5.0 package's JavaScript surface, native payload and catalog listing were
 inspected and the macOS payload validates. One `decision` model has run on macOS
 (see *2.5.0 sessions and catalogs*); that is an observation, not a release
-qualification. No release gate has been re-run on 2.5.0, and no 2.5.0 package has
-been built or installed. The branch contains local-catalog registration, merged
+qualification. An unsigned Windows x64 package with SDK 2.5.0 and Node 26 has
+been built, its bundle verified, and its packaged runtime smoke-tested. Windows
+and macOS CI builds also passed the bundled Node and SDK native-load smoke.
+The installed app and broader real-model release gates remain unqualified on
+2.5.0. The branch contains local-catalog registration, merged
 frontend discovery, local load/delete handling, runtime version reporting, and
 live-probe scripts. The linked
 external-model spike demonstrates CPU inference through IPC and the
@@ -46,9 +49,6 @@ source has no `inference_model.json`. Local automated gates, fresh unsigned
 target-specific Windows packaging, bundle verification, and executable runtime
 smoke passed on 2.4.0. These are not installed-app or 2.5.0 qualification.
 Do not publish until the gates below pass on 2.5.0.
-`.changeset/foundry-sdk-2.1.0.md` describes the
-2.1.0 integration. The SDK pin, coding-task, and shared-host changes have
-their own changesets.
 
 **Implementation sequence:** The existing model paths move onto exact 2.5.0,
 including the Windows x64 CUDA runtime directory and registering CUDA before
@@ -282,7 +282,7 @@ landed after 2.1.0:
   a silent CPU fallback presented as CUDA. Register CUDA before TensorRT-RTX;
   2.3.0 fixed out-of-memory failures from the reverse order. Windows ARM64 uses
   CUDA 13 and does not need that extra `AddDllDirectory` step. It is not the
-  0.11.0 production target. Linux CUDA registration stays out of this release.
+  Windows x64 production target. Linux CUDA registration stays out of this release.
 - **2.2.1 tools and disconnect.** An invalid generic tool schema fails the
   request. Flint must not report that failure as a successful tool call.
   Where Flint already sends a parallel-tool-call disable, 2.5.0 must honor
@@ -933,7 +933,7 @@ additional tool-capable model families beyond Phi-4 Mini, Qwen2.5, and Qwen3,
 the 2.2.0–2.3.1 gates on the new pin, and installed-app qualification remain open.
 Flash-Next conversion or architecture enablement is not a release gate.
 
-Do not publish 0.11.0 until the qualification gates above pass. Keep completed
+Do not publish the SDK/BYOM release until the qualification gates above pass. Keep completed
 work in reviewed changesets; do not merge unrelated accumulated changesets as
 part of this release.
 
@@ -1013,7 +1013,7 @@ Rubber-duck: this is not a security product. The boundary already exists; 1.0 re
 - Prune unused grants: opener plugin (renderer never imported it); `$RESOURCE` read scope (sidecar paths are native `trusted_runtime_paths`); redundant `core:tray:default` / `core:menu:default` (already in `core:default`). Keep `$RESOURCE` write deny. Comment each survivor.
 - Dedicated `src/lib/security-boundary.test.ts` that fails CI if opener/spawn/kill return, `$RESOURCE` reads return, shell execute is more than `node -v`, IPC allowlists drift, or BYOM `isInsideRoot` accepts a traversal.
 - Cache `runtime/foundry-native-cache` in CI/release. CI runs `npm run ci:deps` (extract packages, restore cache, `npm rebuild`) so the SDK `skipIfPresent` installer sees the cores. There is no root `preinstall` restore; that hook cannot run before the SDK installer.
-- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The 0.11.0 target pin is `2.5.0`, owned by the SDK/BYOM shipping plan above. Published 0.10.0 still carries the previous pin until that release.
+- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; published 0.11.0 carries the previous pin.
 
 ### Wave 2 — Native lifecycle and conversation integrity
 
@@ -1141,7 +1141,7 @@ qualification. Extra audio-decoder work has no 1.0 gate.
 - **UX gate:** The checklist in Wave 6 holds on a packaged Windows build.
 - **Docs gate:** Operator runbook exists and is indexed; USER_GUIDE sidecar troubleshooting matches bundled Node.
 - **Updater UX gate:** In-app updater displays download progress, notifies when an update is ready, prompts to restart, and supports deferral.
-- **Ship gate (0.11.0):** SDK/BYOM qualification and the release-preparation
+- **Ship gate (SDK/BYOM release):** SDK/BYOM qualification and the release-preparation
   gates above are recorded; version/changelog/artifacts/updater metadata agree;
   publish as a full stable release only after review.
 - **Ship gate (1.0.0):** Signed Windows clean-machine dogfood and stable-channel

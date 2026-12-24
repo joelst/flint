@@ -83,11 +83,6 @@ contract + sidecar E2E + packaged Windows smoke in PRODUCT_PLAN Wave 7).
       `kev-4b`. Record the native wording for an unloaded model on `/v1/rank`
       (the gateway no longer relies on it, because it settles residency before
       forwarding).
-- [ ] **Fence Try it as a pool mutation** — the Try it panel calls `rankCandidates` and
-      `decide` directly, so a cold trial can load a model, and under a residency cap evict
-      another, while the endpoint self-test is running and expects to restore the pool it
-      snapshotted. Wrap both callbacks in `blockedByExclusivePoolRun()` and
-      `beginPoolMutation()` as the Models and Monitor actions are, and add a wiring test.
 - [ ] **Filter `/v1/models` to downloaded models** — on SDK 2.5.0 (macOS) the native
       listing carried all 90 catalog variants while two were cached, and the gateway
       passes it through, so Open WebUI, Continue and similar pickers can offer builds

@@ -75,7 +75,7 @@ Living reliability plan: **[docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md)** · E
 
 ## Screenshots
 
-Each section shows dark mode (Flint's default) and light mode. The Windows and macOS images were recaptured for the 0.10.0 candidate, except the macOS Chat and Integrations images, which were recaptured from a 0.11.0 dev build to show **Copy as code** and the added integration recipes. The Windows capture is a dev build whose Help and Settings version reads v0.10.0. Benchmark Preview is opt-in and off by default, so it is not part of this set.
+Each section shows dark mode (Flint's default) and light mode. Windows images were recaptured from a 0.11.0 build. The macOS Chat and Integrations images show a 0.11.0 dev build; the other macOS images show the 0.10.0 candidate. Benchmark Preview is opt-in and off by default, so it is not part of this set.
 Regenerate either platform with `node scripts/capture-screenshots.mjs` — see
 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md#screenshots).
 

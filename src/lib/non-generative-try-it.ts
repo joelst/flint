@@ -29,7 +29,7 @@ const LEGACY_TASKS: Record<string, string> = { 'text-ranking': 'ranking', 'typed
  */
 export function tryItAvailability(
   model: TryItModel,
-  options: { benchmarkActive?: boolean } = {},
+  options: { benchmarkActive?: boolean; selfTestActive?: boolean } = {},
 ): TryItAvailability {
   const task = String(model.task ?? model.info?.task ?? '').trim().toLowerCase();
   const legacy = LEGACY_TASKS[task];
@@ -47,7 +47,26 @@ export function tryItAvailability(
   if (options.benchmarkActive) {
     return { kind, disabledReason: 'A benchmark run is active. Try it is available when it finishes.' };
   }
+  if (options.selfTestActive) {
+    return { kind, disabledReason: 'The endpoint self-test is running. Try it is available when it finishes.' };
+  }
   return { kind, disabledReason: null };
+}
+
+/** Hold the shared pool-mutation fence for the entire trial, including failures. */
+export async function runTryItWithPoolFence<T>(options: {
+  blocked: () => string | null;
+  begin: () => () => void;
+  run: () => Promise<T>;
+}): Promise<T> {
+  const reason = options.blocked();
+  if (reason) throw new Error(reason);
+  const release = options.begin();
+  try {
+    return await options.run();
+  } finally {
+    release();
+  }
 }
 
 /** One candidate per non-empty line; surrounding whitespace is dropped. */

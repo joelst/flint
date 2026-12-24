@@ -32,6 +32,15 @@ export interface SnippetRequest {
 
 export const PLACEHOLDER_ENDPOINT = 'http://localhost:PORT/v1';
 
+export const SNIPPET_REPLAY_LIMITATION =
+  'Not an exact Playground replay: Flint host instructions, top-k, presence penalty, seed, web tools and fetched page text are omitted; history selection and context trimming differ.';
+
+/** Keep the limitations with the copied code, using a comment for the selected language. */
+export function snippetWithDisclaimer(language: SnippetLanguage, code: string): string {
+  const comment = language === 'javascript' || language === 'csharp' ? '//' : '#';
+  return `${code}\n\n${comment} ${SNIPPET_REPLAY_LIMITATION}`;
+}
+
 interface ThreadMessage {
   role?: unknown;
   content?: unknown;
@@ -174,7 +183,7 @@ export function snippetCopyNotice(
       ? '. Flint starts a model for a name only on requests from this computer, so load the model in Flint and copy again for a caller elsewhere'
       : '. Flint starts a model for a name only on requests from this computer, so keep the model loaded for a caller elsewhere';
   }
-  return notice;
+  return `${notice}. ${SNIPPET_REPLAY_LIMITATION}`;
 }
 
 const endpointOf = (request: SnippetRequest) => request.endpoint.trim().replace(/\/+$/, '') || PLACEHOLDER_ENDPOINT;

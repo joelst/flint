@@ -197,6 +197,7 @@ describe('review fixes wired into the page', () => {
     // The request needs a model name, so an empty selection is refused rather than copied blank.
     expect(copy.indexOf('if (!selectedModelAlias)')).toBeGreaterThan(copy.indexOf('snippetUnavailableReason('));
     expect(copy.indexOf('if (!selectedModelAlias)')).toBeLessThan(copy.indexOf('buildRequestSnippet('));
+    expect(copy).toContain('snippetWithDisclaimer(snippetLanguage, buildRequestSnippet(');
     expect(copy).toContain('snippetCopyNotice(label, thread, state.endpoint || "", { alias: selectedModelAlias, name: model })');
     expect(page).toContain('onclick={copyRequestAsCode}');
     // PowerShell is the default where bash is not, and the disabled control keeps its tooltip
@@ -217,11 +218,13 @@ describe('review fixes wired into the page', () => {
     expect(chat).toContain('endpointModelKind(m)');
     expect(chat).toContain('kind !== "speech" && kind !== "embed"');
     expect(chat).toContain('kind !== "rank" && kind !== "decision"');
-    // The ranking/decision panel must be fed the live benchmark flag and the IPC wrappers
-    // directly, because +page.svelte is not type-checked.
-    expect(page).toContain('tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight })');
-    expect(page).toContain('onRank={rankCandidates}');
-    expect(page).toContain('onDecide={decide}');
+    // +page.svelte is not type-checked: both callbacks must pass through the pool fence.
+    expect(page).toContain('selfTestActive: endpointSelfTestBusy');
+    const trial = slice('function runTryItPoolMutation', 'async function unloadModel(');
+    expect(trial).toContain('blocked: blockedByExclusivePoolRun');
+    expect(trial).toContain('begin: beginPoolMutation');
+    expect(page.includes('runTryItPoolMutation(() => rankCandidates(model, request))')).toBe(true);
+    expect(page.includes('runTryItPoolMutation(() => decide(model, request))')).toBe(true);
     const slot = slice('function resolveSlotTarget', 'function slotTargetLabel');
     expect(slot).toContain('publishedAccelerationKind(');
     expect(slot).not.toContain('openvino');

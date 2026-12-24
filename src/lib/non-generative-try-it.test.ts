@@ -8,6 +8,7 @@ import {
   parseCandidateLines,
   parseOptionalJson,
   rankingRows,
+  runTryItWithPoolFence,
   tryItAvailability,
 } from './non-generative-try-it';
 import { decisionPayloadError } from '../../sidecar/non-generative-requests.js';
@@ -43,6 +44,43 @@ describe('tryItAvailability', () => {
   it('is unavailable while a benchmark holds the pool', () => {
     expect(tryItAvailability({ task: 'decision', isCached: true }, { benchmarkActive: true }).disabledReason)
       .toMatch(/benchmark/);
+  });
+
+  it('is unavailable during an endpoint self-test', () => {
+    expect(tryItAvailability({ task: 'ranking', isCached: true }, { selfTestActive: true }).disabledReason)
+      .toMatch(/endpoint self-test/i);
+  });
+});
+
+describe('Try it pool fence', () => {
+  it('refuses a trial before booking or starting when an exclusive run is active', async () => {
+    let booked = false;
+    let started = false;
+    await expect(runTryItWithPoolFence({
+      blocked: () => 'Endpoint self-test is running',
+      begin: () => { booked = true; return () => {}; },
+      run: async () => { started = true; },
+    })).rejects.toThrow('Endpoint self-test is running');
+    expect(booked).toBe(false);
+    expect(started).toBe(false);
+  });
+
+  it('holds the mutation until the trial settles and releases it on success or failure', async () => {
+    let count = 0;
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const begin = () => { count += 1; return () => { count -= 1; }; };
+    const trial = runTryItWithPoolFence({ blocked: () => null, begin, run: () => pending });
+    expect(count).toBe(1);
+    finish();
+    await trial;
+    expect(count).toBe(0);
+    await expect(runTryItWithPoolFence({
+      blocked: () => null,
+      begin,
+      run: async () => { throw new Error('trial failed'); },
+    })).rejects.toThrow('trial failed');
+    expect(count).toBe(0);
   });
 });
 

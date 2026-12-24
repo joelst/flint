@@ -8,6 +8,7 @@ import {
   snippetModelName,
   snippetThread,
   snippetUnavailableReason,
+  snippetWithDisclaimer,
   type SnippetLanguage,
   type SnippetRequest,
 } from './request-snippets';
@@ -137,7 +138,7 @@ describe('snippet notices', () => {
 
   it('reports what was left out, how large the request is, and a placeholder endpoint', () => {
     const plain = snippetThread('', [{ role: 'user', content: 'hi' }]);
-    expect(snippetCopyNotice('PowerShell', plain, LOCAL)).toBe('Copied the visible conversation as a PowerShell request');
+    expect(snippetCopyNotice('PowerShell', plain, LOCAL)).toMatch(/not an exact Playground replay/i);
     expect(snippetCopyNotice('PowerShell', attachmentOnly, LOCAL)).toContain('images and attached files are not included');
     expect(snippetCopyNotice('PowerShell', plain, '')).toContain('the URL is a placeholder');
     const large = snippetThread('', [{ role: 'user', content: 'x'.repeat(LARGE_SNIPPET_CHARACTERS + 1) }]);
@@ -145,6 +146,19 @@ describe('snippet notices', () => {
     const atLimit = snippetThread('', [{ role: 'user', content: 'x'.repeat(LARGE_SNIPPET_CHARACTERS) }]);
     expect(snippetCopyNotice('cURL (bash)', atLimit, LOCAL)).not.toMatch(/large/);
   });
+
+  it.each(['curl', 'powershell', 'python', 'javascript', 'csharp'] as SnippetLanguage[])(
+    '%s keeps the replay limitations with the copied code',
+    (language) => {
+      const code = snippetWithDisclaimer(language, buildRequestSnippet(language, request()));
+      const comment = language === 'javascript' || language === 'csharp' ? '//' : '#';
+      expect(code).toContain(`${comment} Not an exact Playground replay:`);
+      expect(code).toMatch(/host instructions/i);
+      expect(code).toMatch(/top-k.*presence penalty.*seed/i);
+      expect(code).toMatch(/web tools.*fetched page text/i);
+      expect(code).toMatch(/history selection.*context trimming/i);
+    },
+  );
 
   it('says where the system prompt went when it was folded into the first user turn', () => {
     const folded = snippetThread('Be brief.', [{ role: 'user', content: 'hi' }]);

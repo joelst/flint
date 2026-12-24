@@ -13,7 +13,7 @@
   import TranscriptViewToggle from "$lib/TranscriptViewToggle.svelte";
   import TranscriptSegmentTime from "$lib/TranscriptSegmentTime.svelte";
   import NonGenerativeTryIt from "$lib/NonGenerativeTryIt.svelte";
-  import { tryItAvailability } from "$lib/non-generative-try-it";
+  import { runTryItWithPoolFence, tryItAvailability } from "$lib/non-generative-try-it";
   import { unsupportedFrequencyPenaltyMessage } from "../../sidecar/chat-parameter-policy.js";
   import type { Conversation } from "$lib/ConversationSidebar.svelte";
   import {
@@ -123,11 +123,13 @@
 
   import {
     SNIPPET_LANGUAGES,
+    SNIPPET_REPLAY_LIMITATION,
     buildRequestSnippet,
     snippetCopyNotice,
     snippetModelName,
     snippetThread,
     snippetUnavailableReason,
+    snippetWithDisclaimer,
     type SnippetLanguage,
   } from "$lib/request-snippets";
 
@@ -6704,6 +6706,14 @@ updateStateFromSdk();
     return null;
   }
 
+  function runTryItPoolMutation<T>(operation: () => Promise<T>): Promise<T> {
+    return runTryItWithPoolFence({
+      blocked: blockedByExclusivePoolRun,
+      begin: beginPoolMutation,
+      run: operation,
+    });
+  }
+
   async function unloadModel(model: any) {
     const blocked = blockedByExclusivePoolRun();
     if (blocked) {
@@ -9159,14 +9169,14 @@ Output only the summary text, no preamble.`;
     // A loaded build is named by its own id: the router answers an alias only through Flint's
     // loopback autoload, so a caller elsewhere would otherwise get a 404.
     const model = snippetModelName(selectedModelAlias, loadedPoolEntries);
-    const code = buildRequestSnippet(snippetLanguage, {
+    const code = snippetWithDisclaimer(snippetLanguage, buildRequestSnippet(snippetLanguage, {
       endpoint: state.endpoint || "",
       model,
       messages,
       temperature,
       topP,
       maxTokens,
-    });
+    }));
     try {
       await navigator.clipboard.writeText(code);
       const label = SNIPPET_LANGUAGES.find((l) => l.id === snippetLanguage)?.label ?? snippetLanguage;
@@ -10586,15 +10596,15 @@ Output only the summary text, no preamble.`;
                             macOS note: Apple GPU acceleration depends on CoreML/Metal provider availability in your local runtime.
                           </div>
                         {/if}
-                        {#if tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight }).kind}
-                          {@const tryIt = tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight })}
+                        {#if tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy }).kind}
+                          {@const tryIt = tryItAvailability(detailModel, { benchmarkActive: benchmarkRunInFlight, selfTestActive: endpointSelfTestBusy })}
                           {#key detailModel.alias}
                             <NonGenerativeTryIt
                               kind={tryIt.kind}
                               modelAlias={detailModel.alias}
                               disabledReason={tryIt.disabledReason}
-                              onRank={rankCandidates}
-                              onDecide={decide}
+                              onRank={(model, request) => runTryItPoolMutation(() => rankCandidates(model, request))}
+                              onDecide={(model, request) => runTryItPoolMutation(() => decide(model, request))}
                             />
                           {/key}
                         {/if}
@@ -10756,7 +10766,7 @@ Output only the summary text, no preamble.`;
                   <span
                     class="copy-as-code disabled-tip"
                     title={chatMessages.some((m: any) => m.role === "user")
-                      ? "Copy the visible conversation as a runnable request against Flint's OpenAI-compatible endpoint. Flint's own sends trim older turns to the model's context; this copy does not."
+                      ? `Copy the visible conversation as a runnable request against Flint's OpenAI-compatible endpoint. ${SNIPPET_REPLAY_LIMITATION}`
                       : "Send a message first."}
                   >
                     <select

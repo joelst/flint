@@ -47,10 +47,10 @@ pins, and corrections found by that evidence; sequencing lives in
   OpenClaw accepts any non-empty placeholder API key on loopback and health-checks
   `GET /v1/models`.
 
-### Current stable → 0.11.0
+### Current stable → SDK/BYOM release
 
-**0.10.0** is the current published stable release. **0.11.0** is the next
-release. Its SDK pin is **2.5.0**, inclusive of the 2.1.0 through 2.5.0
+**0.11.0** is the current published stable release. The next SDK/BYOM
+release targets SDK **2.5.0**, inclusive of the 2.1.0 through 2.5.0
 behavior Flint already uses, and its real-BYOM qualification gates are tracked in
 [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md). The existing model paths,
 including the Windows x64 CUDA runtime directory, task `coding`, and an
@@ -59,7 +59,7 @@ client constructors stay out. Ranking and typed decisions (new in 2.5.0) are
 exposed through IPC, the gateway and a Try it panel as **experimental** features;
 they are not a release gate. Do not publish until the gates above are complete.
 
-The 0.11.0 work qualifies Flint's existing ONNX model path rather than opening
+The SDK/BYOM work qualifies Flint's existing ONNX model path rather than opening
 broad new feature work. One real, non-catalog Llama 3.2 3B package has already
 passed CPU registration, IPC chat, and buffered/streaming chat through Flint's
 gateway on SDK 2.4.0 as both a metadata-free copy and a metadata-bearing link,
@@ -69,7 +69,7 @@ The native Foundry listener still does not route local registrations; Flint's
 session-backed gateway handles them.
 
 Authenticated retrieval, browser automation, shell/file tools, autonomous agent
-loops, full RAG, and multi-endpoint routing remain outside 0.11.0.
+loops, full RAG, and multi-endpoint routing remain outside this release.
 
 ### After 1.0
 - **Curated model acquisition** — a Flint-validated ONNX catalog (pinned repo and
@@ -94,7 +94,7 @@ not a multi-provider control plane and not "every backlog item closed."
 
 **1.0 production is Windows.** macOS Apple Silicon remains evaluation-only
 (unsigned builds; `scripts/install-macos.sh` or `xattr -cr`). Linux is deferred.
-Do not date 1.0 until 0.11.0 qualification and the remaining clean-machine,
+Do not date 1.0 until SDK/BYOM qualification and the remaining clean-machine,
 stable-updater, and integration-version gates are recorded. Sequenced work lives in
 [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md).
 
@@ -139,7 +139,7 @@ stable-updater, and integration-version gates are recorded. Sequenced work lives
 
 ### 1.0 ship gate (process)
 
-- **0.11.0** release gates recorded; version, changelog, artifacts, and updater
+- **SDK/BYOM** release gates recorded; version, changelog, artifacts, and updater
   metadata identify the same reviewed build. Publish it as a full stable
   release only after those checks.
 - Signed Windows MSI/NSIS on a clean machine (no PATH Node, Rust, or Foundry)
