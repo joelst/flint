@@ -9,7 +9,8 @@
  *     [--repo owner/name] [--windows-bundles msi,nsis] [--previous-tag v0.10.0]
  *     [--commit <sha>] [--published] [--dir <download dir>] [--offline]
  *
- * Without --published the release must still be a draft. With --offline the release is
+ * Without --published the release must still be a draft and --commit is compared with its target commit.
+ * With --published, --commit is compared with the commit the tag points at. With --offline the release is
  * the directory given by --dir (no GitHub access, no upload digests). GitHub access
  * uses the `gh` CLI, so GH_TOKEN needs write access to see draft releases.
  */
@@ -95,7 +96,19 @@ function readTaggedConfig(tag, cwd) {
   });
 }
 
-function verifyRelease(options, log = console, { configRoot = root, readPreviousConfig = readTaggedConfig } = {}) {
+/** The commit a tag points at, following annotated tag objects to the commit underneath. */
+function resolveTagCommit(repo, tag) {
+  let object = JSON.parse(gh(['api', `repos/${repo}/git/ref/tags/${tag}`, '--jq', '.object']));
+  for (let depth = 0; object.type === 'tag' && depth < 5; depth += 1) {
+    object = JSON.parse(gh(['api', `repos/${repo}/git/tags/${object.sha}`, '--jq', '.object']));
+  }
+  if (object.type !== 'commit') throw new Error(`tag ${tag} does not point at a commit`);
+  return object.sha;
+}
+
+const githubAccess = { findRelease, downloadAsset, resolveTagCommit };
+
+function verifyRelease(options, log = console, { configRoot = root, readPreviousConfig = readTaggedConfig, github = githubAccess } = {}) {
   const results = [];
   const pass = (message) => { log.log(`✓ ${message}`); };
   const fail = (message) => { log.error(`✗ ${message}`); results.push(message); };
@@ -144,19 +157,39 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
     if (options.offline) {
       listing = fs.readdirSync(workDirectory).map((name) => ({ name, size: fs.statSync(path.join(workDirectory, name)).size }));
     } else {
-      const release = findRelease(options.repo, options.tag);
+      const release = github.findRelease(options.repo, options.tag);
       listing = release.assets;
+      // Only the files this release is meant to contain are downloaded, so an asset name taken from the
+      // release is never used as a path; anything else is reported by the inventory check below.
+      const expectedNames = assets.expectedAssets(normalized, { windowsBundles: options.windowsBundles }).all;
       const actualDigests = {};
       for (const asset of listing) {
-        downloadAsset(options.repo, asset, path.join(workDirectory, asset.name));
-        actualDigests[asset.name] = `sha256:${assets.hashFile(path.join(workDirectory, asset.name), 'sha256').toString('hex')}`;
+        if (!expectedNames.includes(asset.name)) continue;
+        const destination = path.join(workDirectory, asset.name);
+        github.downloadAsset(options.repo, asset, destination);
+        actualDigests[asset.name] = `sha256:${assets.hashFile(destination, 'sha256').toString('hex')}`;
       }
+      // Once published, the tag is what decides the commit: GitHub may then report a branch name in
+      // target_commitish, as it does for v0.10.0.
       const record = assets.checkReleaseRecord(release, {
-        version: normalized, channel: options.channel, published: options.published, commit: options.commit, actualDigests,
+        version: normalized,
+        channel: options.channel,
+        published: options.published,
+        commit: options.published ? undefined : options.commit,
+        actualDigests,
       });
       if (record.problems.length === 0) pass(`release ${options.tag} record is consistent: ${options.published ? 'published' : 'draft'}, prerelease=${release.prerelease}, ${listing.length} assets match their upload digests`);
       for (const problem of record.problems) fail(problem);
       for (const warning of record.warnings) warn(warning);
+      if (options.published && options.commit) {
+        try {
+          const tagCommit = github.resolveTagCommit(options.repo, options.tag);
+          if (tagCommit === options.commit) pass(`tag ${options.tag} points at the built commit ${options.commit}`);
+          else fail(`tag ${options.tag} points at ${tagCommit} but ${options.commit} was built`);
+        } catch (error) {
+          fail(`could not resolve tag ${options.tag}: ${error.message}`);
+        }
+      }
     }
 
     const names = listing.map((asset) => asset.name);

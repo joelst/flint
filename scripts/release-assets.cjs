@@ -19,16 +19,24 @@ const MAC_UPDATER_ASSET = 'Flint_aarch64.app.tar.gz';
 // trusted comment keeps the name the bundler signed.
 const SIGNED_FILE_NAMES = { [MAC_UPDATER_ASSET]: 'Flint.app.tar.gz' };
 
+// Buffer.from(..., 'base64') skips characters it does not know, so a signature with junk in it would still
+// decode. The app's decoder is strict; accept only text that re-encodes to itself.
+function decodeBase64(text, what) {
+  const bytes = Buffer.from(text, 'base64');
+  if (bytes.toString('base64') !== text) throw new Error(`${what} is not valid base64`);
+  return bytes;
+}
+
 function decodeMinisignFile(encoded, what) {
   if (typeof encoded !== 'string' || encoded.trim() === '') throw new Error(`${what} is empty`);
-  const lines = Buffer.from(encoded.trim(), 'base64').toString('utf8').split(/\r?\n/);
+  const lines = decodeBase64(encoded.trim(), what).toString('utf8').split(/\r?\n/);
   if (!lines[0].startsWith('untrusted comment:')) throw new Error(`${what} is not a minisign file`);
   return lines;
 }
 
 function parsePublicKey(encoded) {
   const lines = decodeMinisignFile(encoded, 'updater public key');
-  const bytes = Buffer.from(lines[1] || '', 'base64');
+  const bytes = decodeBase64(lines[1] || '', 'updater public key');
   if (bytes.length !== 42 || bytes.subarray(0, 2).toString('latin1') !== ALGORITHM_PLAIN) {
     throw new Error('updater public key is not an Ed25519 minisign key');
   }
@@ -37,14 +45,14 @@ function parsePublicKey(encoded) {
 
 function parseSignature(encoded) {
   const lines = decodeMinisignFile(encoded, 'signature');
-  const bytes = Buffer.from(lines[1] || '', 'base64');
+  const bytes = decodeBase64(lines[1] || '', 'signature');
   const algorithm = bytes.subarray(0, 2).toString('latin1');
   if (bytes.length !== 74 || (algorithm !== ALGORITHM_PLAIN && algorithm !== ALGORITHM_PREHASHED)) {
     throw new Error('signature is not a minisign Ed25519 signature');
   }
   const comment = lines[2] || '';
   if (!comment.startsWith(TRUSTED_COMMENT_PREFIX)) throw new Error('signature has no trusted comment');
-  const globalSignature = Buffer.from(lines[3] || '', 'base64');
+  const globalSignature = decodeBase64(lines[3] || '', 'signature');
   if (globalSignature.length !== 64) throw new Error('signature has no global signature');
   return {
     algorithm,
@@ -191,12 +199,13 @@ function checkUpdaterManifest(manifest, { repo, tag, version, updaterAssets, sig
   for (const platform of Object.keys(required)) {
     if (!platforms[platform]) problems.push(`latest.json has no ${platform} entry`);
   }
+  // Own keys only: a platform named __proto__, constructor or toString must be reported, not looked up.
   for (const platform of Object.keys(platforms)) {
-    if (!required[platform]) problems.push(`latest.json has unexpected platform ${platform}`);
+    if (!Object.hasOwn(required, platform)) problems.push(`latest.json has unexpected platform ${platform}`);
   }
   const urlPrefix = `https://github.com/${repo}/releases/download/${tag}/`;
   for (const [platform, entry] of Object.entries(platforms)) {
-    if (!required[platform]) continue;
+    if (!Object.hasOwn(required, platform)) continue;
     const prefix = `${platform}:`;
     const url = entry && typeof entry.url === 'string' ? entry.url : '';
     if (!url.startsWith(urlPrefix)) {

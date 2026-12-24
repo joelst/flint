@@ -112,6 +112,20 @@ describe('minisign signature verification', () => {
     expect(() => parseSignature(wrap('untrusted comment: x'))).toThrow('not a minisign Ed25519 signature');
   });
 
+  it('refuses base64 that the updater would not decode', () => {
+    const signer = createSigner();
+    const good = signer.sign(bytes, 'file:asset.bin');
+    expect(() => parseSignature(good)).not.toThrow();
+    // Buffer.from skips each of these characters and still produces the same signature.
+    for (const junk of ['!', ' ', '\n']) {
+      expect(() => parseSignature(`${good.slice(0, 20)}${junk}${good.slice(20)}`)).toThrow('signature is not valid base64');
+    }
+    const decoded = Buffer.from(good, 'base64').toString().split('\n');
+    decoded[1] += ' ';
+    expect(() => parseSignature(wrap(decoded.join('\n')))).toThrow('signature is not valid base64');
+    expect(() => parsePublicKey(`${signer.pubkey.slice(0, 20)}!${signer.pubkey.slice(20)}`)).toThrow('updater public key is not valid base64');
+  });
+
   it('reads the signed fields from a trusted comment', () => {
     expect(trustedCommentFields('timestamp:17\tfile:a.msi\tversion:1.0.0-1\tbroken')).toEqual({
       timestamp: '17', file: 'a.msi', version: '1.0.0-1',
@@ -166,10 +180,19 @@ describe('the published v0.10.0 release', () => {
     );
   });
 
+  it('reports platform names that collide with Object.prototype instead of throwing', () => {
+    const text = JSON.stringify(manifest()).replace('"platforms":{', '"platforms":{"__proto__":{"url":"x"},"constructor":{},"toString":{},');
+    expect(checkUpdaterManifest(JSON.parse(text), context)).toEqual([
+      'latest.json has unexpected platform __proto__',
+      'latest.json has unexpected platform constructor',
+      'latest.json has unexpected platform toString',
+    ]);
+  });
+
   it('reports a signature that matches the published file but cannot be read', () => {
     const changed = manifest();
-    changed.platforms['windows-x86_64'].signature = 'garbage';
-    const garbled = { ...signatureTexts, 'Flint_0.10.0_x64_en-US.msi': 'garbage' };
+    changed.platforms['windows-x86_64'].signature = wrap('garbage');
+    const garbled = { ...signatureTexts, 'Flint_0.10.0_x64_en-US.msi': wrap('garbage') };
     expect(checkUpdaterManifest(changed, { ...context, signatureTexts: garbled }).join('\n'))
       .toContain('windows-x86_64: signature is not a minisign file');
   });
@@ -237,6 +260,39 @@ describe('asset inventory', () => {
     expect(checkAssetInventory(nsisOnly, '0.12.0-mvp', { windowsBundles: ['nsis'] })).toEqual([]);
     expect(checkAssetInventory([...nsisOnly, 'Flint_0.12.0-mvp_x64_en-US.msi'], '0.12.0-mvp', { windowsBundles: ['nsis'] }))
       .toEqual(['unexpected asset Flint_0.12.0-mvp_x64_en-US.msi']);
+  });
+});
+
+describe('updater manifest of an NSIS-only release', () => {
+  const version = '0.12.0-rc1';
+  const updaterAssets = expectedAssets(version, { windowsBundles: ['nsis'] }).updater;
+  const signer = createSigner();
+  const signatureTexts = Object.fromEntries(updaterAssets.map((name) => {
+    const signedName = name === 'Flint_aarch64.app.tar.gz' ? 'Flint.app.tar.gz' : name;
+    return [name, signer.sign(Buffer.from(name), `file:${signedName}\tversion:${version}`)];
+  }));
+  const entry = (name) => ({ signature: signatureTexts[name], url: `https://github.com/o/r/releases/download/v${version}/${name}` });
+  const nsis = `Flint_${version}_x64-setup.exe`;
+  const context = { repo: 'o/r', tag: `v${version}`, version, updaterAssets, signatureTexts };
+  const manifest = () => ({
+    version,
+    pub_date: '2026-01-01T00:00:00Z',
+    platforms: {
+      'windows-x86_64': entry(nsis),
+      'windows-x86_64-nsis': entry(nsis),
+      'darwin-aarch64': entry('Flint_aarch64.app.tar.gz'),
+      'darwin-aarch64-app': entry('Flint_aarch64.app.tar.gz'),
+    },
+  });
+
+  it('needs no MSI platform', () => {
+    expect(checkUpdaterManifest(manifest(), context)).toEqual([]);
+  });
+
+  it('rejects an MSI platform the build did not produce', () => {
+    const changed = manifest();
+    changed.platforms['windows-x86_64-msi'] = entry(nsis);
+    expect(checkUpdaterManifest(changed, context)).toEqual(['latest.json has unexpected platform windows-x86_64-msi']);
   });
 });
 
@@ -428,8 +484,10 @@ describe('release verification command', () => {
 
     it('fails on a malformed updater key', () => {
       const release = buildRelease();
-      release.writeConfig('not a key');
+      release.writeConfig(wrap('not a key'));
       expect(run(release).failures).toEqual(['updater public key is not a minisign file']);
+      release.writeConfig('not a key');
+      expect(run(release).failures).toEqual(['updater public key is not valid base64']);
     });
 
     it('refuses a prerelease on the stable channel and an invalid version', () => {
@@ -469,6 +527,116 @@ describe('release verification command', () => {
         const release = buildRelease();
         const unreadable = { options: { previousTag: 'v0.0.1' }, deps: { readPreviousConfig: () => { throw new Error('unknown revision'); } } };
         expect(run(release, unreadable).failures).toEqual(['could not read v0.0.1: unknown revision']);
+      });
+    });
+
+    describe('through the GitHub release record', () => {
+      const sha = 'a'.repeat(40);
+      const digestOf = (file) => `sha256:${crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')}`;
+
+      // Stands in for `gh`: serves the generated directory as the release's assets and records every download.
+      function onlineRelease({ record = {}, tagCommit = sha, published = false } = {}) {
+        const release = buildRelease();
+        const downloadDirectory = temporaryDirectory();
+        const downloads = [];
+        const asset = (name, index) => ({
+          id: index + 1,
+          name,
+          state: 'uploaded',
+          size: fs.statSync(path.join(release.dir, name)).size,
+          digest: digestOf(path.join(release.dir, name)),
+        });
+        const releaseRecord = {
+          draft: !published,
+          prerelease: false,
+          target_commitish: sha,
+          assets: fs.readdirSync(release.dir).map(asset),
+          ...record,
+        };
+        const github = {
+          findRelease: () => releaseRecord,
+          downloadAsset: (_repo, entry, destination) => {
+            downloads.push(destination);
+            fs.copyFileSync(path.join(release.dir, entry.name), destination);
+          },
+          resolveTagCommit: () => {
+            if (tagCommit instanceof Error) throw tagCommit;
+            return tagCommit;
+          },
+        };
+        const options = { ...release.options, offline: false, dir: downloadDirectory, commit: sha, published };
+        return { release, releaseRecord, downloads, downloadDirectory, github, options };
+      }
+      const verify = (online, github = online.github) => {
+        const errors = [];
+        const failures = verifyRelease(online.options, { log() {}, error: (message) => errors.push(message) }, { configRoot: online.release.root, github });
+        return { failures, errors };
+      };
+
+      it('accepts a draft whose uploads and target commit match, without looking for a tag that does not exist yet', () => {
+        const online = onlineRelease();
+        const github = { ...online.github, resolveTagCommit: () => { throw new Error('a draft has no tag to resolve'); } };
+        expect(verify(online, github).failures).toEqual([]);
+        expect(online.downloads).toHaveLength(8);
+      });
+
+      it('downloads only the files the release should contain', () => {
+        const online = onlineRelease();
+        const stray = (name, id) => ({ id, name, state: 'uploaded', size: 1, digest: `sha256:${'0'.repeat(64)}` });
+        online.releaseRecord.assets.push(stray('../../outside.txt', 98), stray('build.log', 99));
+
+        expect(verify(online).failures).toEqual(['unexpected asset ../../outside.txt', 'unexpected asset build.log']);
+
+        expect(online.downloads.every((destination) => path.dirname(destination) === online.downloadDirectory)).toBe(true);
+        expect(online.downloads.map((destination) => path.basename(destination))).not.toContain('build.log');
+        expect(fs.existsSync(path.resolve(online.downloadDirectory, '../../outside.txt'))).toBe(false);
+      });
+
+      it('requires a draft to target the commit that was built', () => {
+        const online = onlineRelease({ record: { target_commitish: 'main' } });
+        expect(verify(online).failures).toEqual([`release targets main but ${sha} was built; publishing would tag the wrong commit`]);
+      });
+
+      it('fails when a download differs from the digest recorded at upload', () => {
+        const online = onlineRelease();
+        const altered = {
+          ...online.github,
+          downloadAsset: (repo, entry, destination) => {
+            online.github.downloadAsset(repo, entry, destination);
+            if (entry.name === 'Flint_1.2.3_x64-setup.exe') fs.appendFileSync(destination, 'x');
+          },
+        };
+        const { failures } = verify(online, altered);
+        expect(failures.some((message) => message.startsWith('Flint_1.2.3_x64-setup.exe digest sha256:') && message.includes('differs from the uploaded'))).toBe(true);
+      });
+
+      describe('once published', () => {
+        // After a draft built from a dispatch run is published in the UI, GitHub reports the branch here.
+        const published = (overrides = {}) => onlineRelease({ published: true, record: { target_commitish: 'main' }, ...overrides });
+
+        it('compares the commit the tag points at rather than target_commitish', () => {
+          const online = published();
+          const resolved = [];
+          const github = { ...online.github, resolveTagCommit: (repo, tag) => { resolved.push([repo, tag]); return sha; } };
+          expect(verify(online, github).failures).toEqual([]);
+          expect(resolved).toEqual([['o/r', 'v1.2.3']]);
+        });
+
+        it('fails when the tag points at another commit', () => {
+          const other = 'c'.repeat(40);
+          expect(verify(published({ tagCommit: other })).failures).toEqual([`tag v1.2.3 points at ${other} but ${sha} was built`]);
+        });
+
+        it('fails when the tag cannot be resolved', () => {
+          expect(verify(published({ tagCommit: new Error('Not Found') })).failures).toEqual(['could not resolve tag v1.2.3: Not Found']);
+        });
+
+        it('does not look the tag up when no commit was given', () => {
+          const online = published();
+          online.options.commit = undefined;
+          const github = { ...online.github, resolveTagCommit: () => { throw new Error('must not be called'); } };
+          expect(verify(online, github).failures).toEqual([]);
+        });
       });
     });
   });
