@@ -22,7 +22,7 @@ const {
   verifySignedFile,
 } = require('./release-assets.cjs');
 const { CANONICAL_UPDATER_ENDPOINT } = require('./release-metadata.cjs');
-const { parseArguments, verifyRelease } = require('./verify-release-assets.cjs');
+const { parseArguments, resolveTagCommit, verifyRelease } = require('./verify-release-assets.cjs');
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'release-v0.10.0');
 const readFixture = (name) => fs.readFileSync(path.join(fixtureDirectory, name), 'utf8');
@@ -344,7 +344,15 @@ describe('release record', () => {
     const wrong = `sha256:${'d'.repeat(64)}`;
     expect(checkReleaseRecord(draft(), options({ actualDigests: { 'Flint.msi': wrong } })).problems)
       .toEqual([`Flint.msi digest ${wrong} differs from the uploaded ${digest}`]);
+  });
+
+  it('refuses a draft asset that has no upload digest, since its bytes cannot be compared', () => {
     expect(checkReleaseRecord(draft({ assets: [asset({ digest: undefined })] }), options()))
+      .toEqual({ problems: ['Flint.msi has no upload digest, so the download cannot be compared with the upload'], warnings: [] });
+  });
+
+  it('only warns about a missing digest on a release that was published before digests were recorded', () => {
+    expect(checkReleaseRecord(draft({ draft: false, assets: [asset({ digest: undefined })] }), options({ published: true })))
       .toEqual({ problems: [], warnings: ['Flint.msi has no upload digest'] });
   });
 });
@@ -569,15 +577,72 @@ describe('release verification command', () => {
       }
       const verify = (online, github = online.github) => {
         const errors = [];
-        const failures = verifyRelease(online.options, { log() {}, error: (message) => errors.push(message) }, { configRoot: online.release.root, github });
-        return { failures, errors };
+        const lines = [];
+        const failures = verifyRelease(online.options, { log: (message) => lines.push(message), error: (message) => errors.push(message) }, { configRoot: online.release.root, github });
+        return { failures, errors, lines };
       };
 
-      it('accepts a draft whose uploads and target commit match, without looking for a tag that does not exist yet', () => {
-        const online = onlineRelease();
-        const github = { ...online.github, resolveTagCommit: () => { throw new Error('a draft has no tag to resolve'); } };
-        expect(verify(online, github).failures).toEqual([]);
+      it('accepts a draft whose uploads and target commit match when its tag does not exist yet', () => {
+        const online = onlineRelease({ tagCommit: null });
+        const resolved = [];
+        const github = { ...online.github, resolveTagCommit: (repo, tag) => { resolved.push([repo, tag]); return null; } };
+        const { failures, lines } = verify(online, github);
+        expect(failures).toEqual([]);
+        expect(resolved).toEqual([['o/r', 'v1.2.3']]);
         expect(online.downloads).toHaveLength(8);
+        expect(lines).toContain('✓ tag v1.2.3 does not exist yet; publishing creates it at the target of the draft');
+      });
+
+      it('accepts a draft whose existing tag already points at the built commit', () => {
+        const { failures, lines } = verify(onlineRelease());
+        expect(failures).toEqual([]);
+        expect(lines).toContain(`✓ tag v1.2.3 points at the built commit ${sha}`);
+      });
+
+      // Publishing keeps a tag that already exists, whatever target_commitish says, so the draft's own
+      // target is not enough: here it names the built commit while the tag names another.
+      it('refuses a draft whose existing tag points at another commit', () => {
+        const other = 'c'.repeat(40);
+        const online = onlineRelease({ tagCommit: other });
+        expect(online.releaseRecord.target_commitish).toBe(sha);
+        expect(verify(online).failures).toEqual([
+          `tag v1.2.3 already points at ${other} but ${sha} was built; publishing the draft would keep that tag`,
+        ]);
+      });
+
+      it('refuses a draft when the tag lookup fails for any reason other than a missing tag', () => {
+        expect(verify(onlineRelease({ tagCommit: new Error('gh api failed: HTTP 502') })).failures)
+          .toEqual(['could not resolve tag v1.2.3: gh api failed: HTTP 502']);
+      });
+
+      it('does not look a draft tag up when no commit was given', () => {
+        const online = onlineRelease();
+        online.options.commit = undefined;
+        const github = { ...online.github, resolveTagCommit: () => { throw new Error('must not be called'); } };
+        expect(verify(online, github).failures).toEqual([]);
+      });
+
+      it('refuses a draft asset with no upload digest and says so before reporting anything as matched', () => {
+        const online = onlineRelease();
+        const [missing] = online.releaseRecord.assets;
+        delete missing.digest;
+        const { failures, lines } = verify(online);
+        expect(failures).toEqual([`${missing.name} has no upload digest, so the download cannot be compared with the upload`]);
+        expect(lines.some((line) => line.includes('assets match their upload digests'))).toBe(false);
+      });
+
+      it('counts only the assets that were compared with an upload digest', () => {
+        const all = verify(onlineRelease());
+        expect(all.lines).toContain('✓ release v1.2.3 record is consistent: draft, prerelease=false, 8 of 8 assets match their upload digests');
+        const online = onlineRelease({ published: true, record: { target_commitish: 'main' } });
+        const [first, second] = online.releaseRecord.assets;
+        delete first.digest;
+        delete second.digest;
+        const { failures, lines } = verify(online);
+        expect(failures).toEqual([]);
+        expect(lines).toContain('✓ release v1.2.3 record is consistent: published, prerelease=false, 6 of 8 assets match their upload digests');
+        expect(lines).toContain(`! ${first.name} has no upload digest`);
+        expect(lines).toContain(`! ${second.name} has no upload digest`);
       });
 
       it('downloads only the files the release should contain', () => {
@@ -585,7 +650,10 @@ describe('release verification command', () => {
         const stray = (name, id) => ({ id, name, state: 'uploaded', size: 1, digest: `sha256:${'0'.repeat(64)}` });
         online.releaseRecord.assets.push(stray('../../outside.txt', 98), stray('build.log', 99));
 
-        expect(verify(online).failures).toEqual(['unexpected asset ../../outside.txt', 'unexpected asset build.log']);
+        const { failures, lines } = verify(online);
+        expect(failures).toEqual(['unexpected asset ../../outside.txt', 'unexpected asset build.log']);
+        // The two strays are listed but never downloaded, so they are not counted as compared.
+        expect(lines).toContain('✓ release v1.2.3 record is consistent: draft, prerelease=false, 8 of 10 assets match their upload digests');
 
         expect(online.downloads.every((destination) => path.dirname(destination) === online.downloadDirectory)).toBe(true);
         expect(online.downloads.map((destination) => path.basename(destination))).not.toContain('build.log');
@@ -631,6 +699,10 @@ describe('release verification command', () => {
           expect(verify(published({ tagCommit: new Error('Not Found') })).failures).toEqual(['could not resolve tag v1.2.3: Not Found']);
         });
 
+        it('fails when the tag does not exist', () => {
+          expect(verify(published({ tagCommit: null })).failures).toEqual(['tag v1.2.3 does not exist, but the release is published']);
+        });
+
         it('does not look the tag up when no commit was given', () => {
           const online = published();
           online.options.commit = undefined;
@@ -638,6 +710,32 @@ describe('release verification command', () => {
           expect(verify(online, github).failures).toEqual([]);
         });
       });
+    });
+  });
+
+  describe('looking a tag up through gh', () => {
+    const lookup = 'repos/o/r/git/ref/tags/v1.2.3';
+
+    it('reports a tag that does not exist as null', () => {
+      const missing = () => { throw new Error(`gh api ${lookup} failed: gh: Not Found (HTTP 404)`); };
+      expect(resolveTagCommit('o/r', 'v1.2.3', missing)).toBeNull();
+    });
+
+    it('does not mistake any other failure for a missing tag', () => {
+      const unavailable = () => { throw new Error(`gh api ${lookup} failed: gh: HTTP 502`); };
+      expect(() => resolveTagCommit('o/r', 'v1.2.3', unavailable)).toThrow('HTTP 502');
+    });
+
+    it('follows an annotated tag to its commit, and only the first lookup can mean there is no tag', () => {
+      const object = (sha, type) => JSON.stringify({ sha, type });
+      const annotated = (args) => (args[1] === lookup ? object('t1', 'tag') : object('c1', 'commit'));
+      expect(resolveTagCommit('o/r', 'v1.2.3', annotated)).toBe('c1');
+
+      const tagObjectMissing = (args) => {
+        if (args[1] === lookup) return object('t1', 'tag');
+        throw new Error('gh api repos/o/r/git/tags/t1 failed: gh: Not Found (HTTP 404)');
+      };
+      expect(() => resolveTagCommit('o/r', 'v1.2.3', tagObjectMissing)).toThrow('HTTP 404');
     });
   });
 });

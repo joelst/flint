@@ -9,7 +9,8 @@
  *     [--repo owner/name] [--windows-bundles msi,nsis] [--previous-tag v0.10.0]
  *     [--commit <sha>] [--published] [--dir <download dir>] [--offline]
  *
- * Without --published the release must still be a draft and --commit is compared with its target commit.
+ * Without --published the release must still be a draft; --commit is compared with its target commit and,
+ * when the tag already exists, with the commit the tag points at, because publishing keeps an existing tag.
  * With --published, --commit is compared with the commit the tag points at. With --offline the release is
  * the directory given by --dir (no GitHub access, no upload digests). GitHub access
  * uses the `gh` CLI, so GH_TOKEN needs write access to see draft releases.
@@ -96,11 +97,21 @@ function readTaggedConfig(tag, cwd) {
   });
 }
 
-/** The commit a tag points at, following annotated tag objects to the commit underneath. */
-function resolveTagCommit(repo, tag) {
-  let object = JSON.parse(gh(['api', `repos/${repo}/git/ref/tags/${tag}`, '--jq', '.object']));
+/**
+ * The commit a tag points at, following annotated tag objects to the commit underneath, or null when
+ * there is no such tag. Only a 404 on the first lookup means that; any other failure is thrown, and
+ * so is a 404 on the tag object behind an annotated tag, which would be a broken ref.
+ */
+function resolveTagCommit(repo, tag, run = gh) {
+  let object;
+  try {
+    object = JSON.parse(run(['api', `repos/${repo}/git/ref/tags/${tag}`, '--jq', '.object']));
+  } catch (error) {
+    if (/\(HTTP 404\)/.test(error.message)) return null;
+    throw error;
+  }
   for (let depth = 0; object.type === 'tag' && depth < 5; depth += 1) {
-    object = JSON.parse(gh(['api', `repos/${repo}/git/tags/${object.sha}`, '--jq', '.object']));
+    object = JSON.parse(run(['api', `repos/${repo}/git/tags/${object.sha}`, '--jq', '.object']));
   }
   if (object.type !== 'commit') throw new Error(`tag ${tag} does not point at a commit`);
   return object.sha;
@@ -178,14 +189,26 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
         commit: options.published ? undefined : options.commit,
         actualDigests,
       });
-      if (record.problems.length === 0) pass(`release ${options.tag} record is consistent: ${options.published ? 'published' : 'draft'}, prerelease=${release.prerelease}, ${listing.length} assets match their upload digests`);
+      const compared = listing.filter((asset) => asset.digest && actualDigests[asset.name] !== undefined).length;
+      if (record.problems.length === 0) pass(`release ${options.tag} record is consistent: ${options.published ? 'published' : 'draft'}, prerelease=${release.prerelease}, ${compared} of ${listing.length} assets match their upload digests`);
       for (const problem of record.problems) fail(problem);
       for (const warning of record.warnings) warn(warning);
-      if (options.published && options.commit) {
+      // Publishing keeps a tag that already exists, whatever a draft's target_commitish says, so an existing
+      // tag is checked for a draft too. A draft with no tag yet gets one created at its target, which the
+      // record check above compared with the built commit.
+      if (options.commit) {
         try {
           const tagCommit = github.resolveTagCommit(options.repo, options.tag);
-          if (tagCommit === options.commit) pass(`tag ${options.tag} points at the built commit ${options.commit}`);
-          else fail(`tag ${options.tag} points at ${tagCommit} but ${options.commit} was built`);
+          if (tagCommit === null) {
+            if (options.published) fail(`tag ${options.tag} does not exist, but the release is published`);
+            else pass(`tag ${options.tag} does not exist yet; publishing creates it at the target of the draft`);
+          } else if (tagCommit === options.commit) {
+            pass(`tag ${options.tag} points at the built commit ${options.commit}`);
+          } else if (options.published) {
+            fail(`tag ${options.tag} points at ${tagCommit} but ${options.commit} was built`);
+          } else {
+            fail(`tag ${options.tag} already points at ${tagCommit} but ${options.commit} was built; publishing the draft would keep that tag`);
+          }
         } catch (error) {
           fail(`could not resolve tag ${options.tag}: ${error.message}`);
         }
@@ -260,4 +283,4 @@ if (require.main === module) {
   console.log(`\nRelease ${options.tag} verified.`);
 }
 
-module.exports = { parseArguments, verifyRelease };
+module.exports = { parseArguments, resolveTagCommit, verifyRelease };
