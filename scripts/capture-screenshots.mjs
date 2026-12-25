@@ -8,7 +8,7 @@
 //   Settings show the next release instead of package.json.
 //     1. $env:VITE_FLINT_BUILD_VERSION = "0.11.0"
 //        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
-//        .\build-local.ps1 -Command "npm run tauri dev"
+//        npm run tauri dev   (from a Developer PowerShell for Visual Studio)
 //     2. node scripts/capture-screenshots.mjs
 //
 // macOS (implemented, verified):

@@ -2,7 +2,7 @@ name: Version
 
 on:
   push:
-    branches: [main, master, mvp-0.3]
+    branches: [main, master]
   workflow_dispatch:
 
 # Allow the changesets action to create PRs
