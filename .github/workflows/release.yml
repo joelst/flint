@@ -232,10 +232,54 @@ jobs:
               ;;
           esac
 
+      # Publishing a draft keeps a tag that already exists whatever the draft's target says, so a build of another
+      # commit than the one the tag names would go out under that tag, and Verify draft release rejects it only after
+      # both builds. The next step would also have emptied a reused draft by then. A tag that does not exist yet is
+      # fine: publishing the draft creates it.
+      - name: Refuse a tag that points at another commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
+        run: |
+          set -euo pipefail
+          if ! found="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' 2>&1)"; then
+            case "$found" in
+              *"HTTP 404"*)
+                echo "No tag $TAG yet; publishing the draft creates it."
+                exit 0
+                ;;
+              *)
+                echo "::error::Could not look up tag $TAG: $found"
+                exit 1
+                ;;
+            esac
+          fi
+          # An annotated tag names a tag object, which can name another one; follow the chain to the commit.
+          for _ in 1 2 3 4 5; do
+            read -r kind sha <<< "$found"
+            [ "$kind" = tag ] || break
+            if ! found="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq '"\(.object.type) \(.object.sha)"' 2>&1)"; then
+              echo "::error::Could not read tag object $sha of $TAG: $found"
+              exit 1
+            fi
+          done
+          read -r kind sha <<< "$found"
+          if [ "$kind" != commit ]; then
+            echo "::error::Tag $TAG ends at a $kind ($sha), not at a commit."
+            exit 1
+          fi
+          if [ "$sha" != "$COMMIT" ]; then
+            echo "::error::Tag $TAG points at $sha, not at $COMMIT, the commit this run builds. Publishing a draft keeps an existing tag, so this build would be published under a tag that names another commit. To rebuild what the tag names, set checkout_ref to $TAG; to build another commit, use a new version."
+            exit 1
+          fi
+          echo "Tag $TAG points at $COMMIT."
+
       # tauri-action keeps the target of a draft that already exists, so a draft rebuilt at another commit
       # would still point at the old one and publishing it would tag the wrong commit. Both builds run this, one
       # after the other, so the second finds the target already corrected and cannot empty what the first uploaded.
-      # A published release never reaches this step.
+      # A published release, or a tag that points at another commit, never reaches this step.
       # The release action replaces assets only by name, and neither a signature nor an upload digest says
       # which commit a file came from. A leg that does not rebuild a file (the rerun of one failed platform,
       # say) would leave the other commit's copy in a draft that now claims this commit and still pass
