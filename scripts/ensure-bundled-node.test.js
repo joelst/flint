@@ -629,6 +629,47 @@ describe('updatePins', () => {
     expect(readdirSync(stagingRoot)).toEqual([]);
   });
 
+  it('leaves the archive that staging uses for the same file name alone', async () => {
+    const { files, io } = releaseIo('27.0.0');
+    const stagingRoot = join(dir, 'staging');
+    const stagedArchive = join(stagingRoot, files[0]);
+    put(stagedArchive, Buffer.from('verified by staging, not yet extracted'));
+
+    await stage.updatePins('27.0.0', { pinsPath: join(dir, 'pins.json'), stagingRoot }, io);
+
+    expect(readFileSync(stagedArchive, 'utf8')).toBe('verified by staging, not yet extracted');
+    expect(readdirSync(stagingRoot)).toEqual([files[0]]);
+  });
+
+  it('removes its own download directory and still leaves a staged archive alone when a digest differs', async () => {
+    const { files, io } = releaseIo('27.0.0', { tamper: 'node-v27.0.0-darwin-x64.tar.gz' });
+    const stagingRoot = join(dir, 'staging');
+    const stagedArchive = join(stagingRoot, files[2]);
+    put(stagedArchive, Buffer.from('verified by staging, not yet extracted'));
+
+    await expect(stage.updatePins('27.0.0', { pinsPath: join(dir, 'pins.json'), stagingRoot }, io)).rejects.toThrow(
+      'SHASUMS256.txt lists',
+    );
+
+    expect(readFileSync(stagedArchive, 'utf8')).toBe('verified by staging, not yet extracted');
+    expect(readdirSync(stagingRoot)).toEqual([files[2]]);
+  });
+
+  it('holds one downloaded archive on disk at a time', async () => {
+    const { files, io } = releaseIo('27.0.0');
+    const write = io.downloadFile.getMockImplementation();
+    let most = 0;
+    io.downloadFile = vi.fn(async (url, dest) => {
+      await write(url, dest);
+      most = Math.max(most, readdirSync(dirname(dest)).length);
+    });
+
+    await stage.updatePins('27.0.0', { pinsPath: join(dir, 'pins.json'), stagingRoot: join(dir, 'staging') }, io);
+
+    expect(io.downloadFile).toHaveBeenCalledTimes(files.length);
+    expect(most).toBe(1);
+  });
+
   it('keeps the existing pins when SHASUMS256.txt lacks an archive', async () => {
     const { io } = releaseIo('27.0.0', { omit: 'node-v27.0.0-linux-arm64.tar.xz' });
     const pinsPath = join(dir, 'pins.json');

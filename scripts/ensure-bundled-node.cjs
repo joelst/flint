@@ -531,20 +531,27 @@ async function updatePins(version, options = {}, io = defaultIo) {
   io.log(`Pinning Node v${version}: downloading and hashing ${archives.length} archives…`);
   const sumsText = await io.downloadText(archives[0].shasumsUrl);
   fs.mkdirSync(stagingRoot, { recursive: true });
+  // A directory of its own: stageBundledNode verifies and then extracts the archive of the same name
+  // in stagingRoot, so a pin update must neither overwrite nor delete anything there.
+  const workDir = fs.mkdtempSync(path.join(stagingRoot, 'update-pins-'));
   const sha256 = {};
-  for (const { url, fileName } of archives) {
-    const listed = expectedSha256FromSums(sumsText, fileName);
-    const archivePath = path.join(stagingRoot, fileName);
-    await io.downloadFile(url, archivePath);
-    const actual = sha256File(archivePath);
-    fs.rmSync(archivePath, { force: true });
-    if (actual !== listed) {
-      throw new Error(
-        `SHASUMS256.txt lists ${listed} for ${fileName} but the download hashes to ${actual}. ${PINS_LABEL} was not changed.`,
-      );
+  try {
+    for (const { url, fileName } of archives) {
+      const listed = expectedSha256FromSums(sumsText, fileName);
+      const archivePath = path.join(workDir, fileName);
+      await io.downloadFile(url, archivePath);
+      const actual = sha256File(archivePath);
+      fs.rmSync(archivePath, { force: true });
+      if (actual !== listed) {
+        throw new Error(
+          `SHASUMS256.txt lists ${listed} for ${fileName} but the download hashes to ${actual}. ${PINS_LABEL} was not changed.`,
+        );
+      }
+      sha256[fileName] = actual;
+      io.log(`  ${actual}  ${fileName}`);
     }
-    sha256[fileName] = actual;
-    io.log(`  ${actual}  ${fileName}`);
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
   fs.writeFileSync(pinsPath, `${JSON.stringify({ version, sha256 }, null, 2)}\n`, 'utf8');
   io.log(`Wrote ${PINS_LABEL}. Verify the digests against the signed SHASUMS256.txt.asc before committing.`);
