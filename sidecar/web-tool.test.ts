@@ -1350,19 +1350,68 @@ describe('hostile search bodies', () => {
   });
 
   // A stalled process can slow one call past the bound, but a scan that retries stays slow on every
-  // attempt, so a row passes when any of up to three attempts is fast. A call over five seconds is
-  // not retried.
-  const timedDecode = (page: string) => {
-    let results: DecodedResult[] = [];
-    let elapsed = Infinity;
+  // attempt, so a row passes when any of up to three attempts is fast. An attempt that itself takes
+  // five seconds or more ends the loop, whatever an earlier attempt took.
+  const fastestOf = <T>(run: () => T, now: () => number = () => performance.now()) => {
+    let result!: T;
+    let fastest = Infinity;
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const start = performance.now();
-      results = decodeSearchResults(page, 5);
-      elapsed = Math.min(elapsed, performance.now() - start);
-      if (elapsed < 1_000 || elapsed >= 5_000) break;
+      const start = now();
+      result = run();
+      const took = now() - start;
+      fastest = Math.min(fastest, took);
+      if (fastest < 1_000 || took >= 5_000) break;
     }
-    return { results, elapsed };
+    return { result, elapsed: fastest };
   };
+  const timedDecode = (page: string) => {
+    const { result, elapsed } = fastestOf(() => decodeSearchResults(page, 5));
+    return { results: result, elapsed };
+  };
+
+  describe('fastestOf', () => {
+    const scripted = (durations: number[]) => {
+      let clock = 0;
+      let calls = 0;
+      return {
+        run: () => {
+          clock += durations[calls];
+          calls += 1;
+          return calls;
+        },
+        now: () => clock,
+        calls: () => calls,
+      };
+    };
+
+    it.each([
+      [4_999, 3, 100],
+      [5_000, 2, 1_500],
+      [6_000, 2, 1_500],
+    ])('after a 1.5 s attempt, a %i ms attempt leads to %i attempts in all and a fastest of %i ms', (middle, calls, fastest) => {
+      const timer = scripted([1_500, middle, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: calls, elapsed: fastest });
+      expect(timer.calls()).toBe(calls);
+    });
+
+    it('retries attempts that are slow but under five seconds, up to three, and reports the fastest', () => {
+      const timer = scripted([2_000, 1_500, 1_700, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: 3, elapsed: 1_500 });
+      expect(timer.calls()).toBe(3);
+    });
+
+    it('stops at the first attempt under a second', () => {
+      const timer = scripted([300, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: 1, elapsed: 300 });
+      expect(timer.calls()).toBe(1);
+    });
+
+    it('accepts a later fast attempt after a slower one', () => {
+      const timer = scripted([1_500, 800, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: 2, elapsed: 800 });
+      expect(timer.calls()).toBe(2);
+    });
+  });
 
   it.each(rows)('decodes %s in well under a second, alone and beside a results page', (_label, html, own) => {
     const pages: Array<[string, DecodedResult[]]> = [
