@@ -212,6 +212,32 @@ jobs:
               ;;
           esac
 
+      # tauri-action keeps the target of a draft that already exists, so a draft rebuilt at another commit
+      # would still point at the old one and publishing it would tag the wrong commit. Both legs run this;
+      # the second finds the target already corrected. A published release never reaches this step.
+      - name: Point a reused draft at the built commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.version.outputs.version }}
+          COMMIT: ${{ steps.checkout.outputs.commit }}
+        run: |
+          set -euo pipefail
+          drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft and .tag_name == env.TAG) | "\(.id) \(.target_commitish)"')"
+          if [ -z "$drafts" ]; then
+            echo "No draft for $TAG yet; the release step creates it at $COMMIT."
+            exit 0
+          fi
+          while read -r id target; do
+            if [ "$target" = "$COMMIT" ]; then
+              echo "Draft $id for $TAG already targets $COMMIT."
+            else
+              echo "Draft $id for $TAG targets $target; pointing it at $COMMIT."
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f target_commitish="$COMMIT" --silent
+            fi
+          done <<< "$drafts"
+
       - name: Azure login for Windows signing
         if: ${{ matrix.os == 'windows-latest' }}
         uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
