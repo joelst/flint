@@ -187,6 +187,16 @@ function isRfc3339Timestamp(value) {
   return day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 && second <= 59 && offsetHour <= 23 && offsetMinute <= 59;
 }
 
+// Tauri parses the top-level url with the url crate, which needs an absolute URL; a path or free text is rejected.
+function isAbsoluteUrl(value) {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function platformsFor(updaterAssets) {
   const required = {};
   for (const name of updaterAssets) {
@@ -203,7 +213,8 @@ function platformsFor(updaterAssets) {
 }
 
 /**
- * Checks `latest.json` against the release: version, platform keys, that every url is
+ * Checks `latest.json` against the release: version, publication date, the types Tauri reads for the
+ * optional notes, url and signature fields, platform keys, that every url is
  * this release's download url for an updater asset, and that each embedded signature
  * is exactly the published `.sig` file for that asset and names the same file and
  * version in its signed trusted comment.
@@ -214,6 +225,16 @@ function checkUpdaterManifest(manifest, { repo, tag, version, updaterAssets, sig
   if (manifest.version !== version) problems.push(`latest.json version is ${manifest.version}; expected ${version}`);
   if (!isRfc3339Timestamp(manifest.pub_date)) {
     problems.push('latest.json pub_date is missing or not an RFC 3339 timestamp with a time zone');
+  }
+  // Tauri reads these optional fields as a string (url as a URL) and rejects the whole manifest when one is present
+  // with any other type, even though each platform carries its own url and signature.
+  for (const field of ['notes', 'url', 'signature']) {
+    const value = manifest[field];
+    if (value === undefined || value === null) continue;
+    const isUrlField = field === 'url';
+    if (typeof value !== 'string' || (isUrlField && !isAbsoluteUrl(value))) {
+      problems.push(`latest.json ${field} is not ${isUrlField ? 'a URL' : 'a string'}; Tauri rejects the whole manifest`);
+    }
   }
   const platforms = manifest.platforms && typeof manifest.platforms === 'object' ? manifest.platforms : {};
   const required = platformsFor(updaterAssets);

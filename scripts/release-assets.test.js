@@ -220,6 +220,38 @@ describe('the published v0.10.0 release', () => {
     expect(checkUpdaterManifest(changed, context)).toEqual([]);
   });
 
+  it.each([
+    ['notes', 'a number', 123, 'latest.json notes is not a string; Tauri rejects the whole manifest'],
+    ['notes', 'a boolean', true, 'latest.json notes is not a string; Tauri rejects the whole manifest'],
+    ['notes', 'an array holding a string', ['What changed'], 'latest.json notes is not a string; Tauri rejects the whole manifest'],
+    ['notes', 'an object', { body: 'What changed' }, 'latest.json notes is not a string; Tauri rejects the whole manifest'],
+    ['signature', 'a number', 5, 'latest.json signature is not a string; Tauri rejects the whole manifest'],
+    ['signature', 'an object', { text: 'x' }, 'latest.json signature is not a string; Tauri rejects the whole manifest'],
+    ['url', 'a number', 5, 'latest.json url is not a URL; Tauri rejects the whole manifest'],
+    ['url', 'text that is not a URL', 'not a url', 'latest.json url is not a URL; Tauri rejects the whole manifest'],
+    ['url', 'a path with no host', '/download/Flint.msi', 'latest.json url is not a URL; Tauri rejects the whole manifest'],
+  ])('fails when %s is %s, which Tauri cannot read as an optional field', (field, _name, value, expected) => {
+    const changed = manifest();
+    changed[field] = value;
+    expect(checkUpdaterManifest(changed, context)).toEqual([expected]);
+  });
+
+  it.each([
+    ['notes', 'absent', undefined],
+    ['notes', 'null', null],
+    ['notes', 'an empty string', ''],
+    ['notes', 'text', 'What changed'],
+    ['signature', 'null', null],
+    ['signature', 'a string', 'a signature'],
+    ['url', 'null', null],
+    ['url', 'an absolute URL', 'https://github.com/joelst/flint/releases/download/v0.10.0/Flint_0.10.0_x64_en-US.msi'],
+  ])('accepts %s that is %s', (field, _name, value) => {
+    const changed = manifest();
+    if (value === undefined) delete changed[field];
+    else changed[field] = value;
+    expect(checkUpdaterManifest(changed, context)).toEqual([]);
+  });
+
   it('fails when a signature file was never published', () => {
     const missing = { ...signatureTexts };
     delete missing['Flint_0.10.0_x64-setup.exe'];
