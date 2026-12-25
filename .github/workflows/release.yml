@@ -118,7 +118,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-          cache: "npm"
+          package-manager-cache: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
@@ -126,8 +126,11 @@ jobs:
           toolchain: stable
           targets: ${{ matrix.target }}
 
-      # No actions/cache steps here. A signed release must not restore runtime binaries from a cache an earlier
-      # run could have written, including a run dispatched with another checkout_ref. Both payloads are small.
+      # No caches in this job: no actions/cache step, no cache input on setup-node (it restores through the same service),
+      # and setup-node's automatic npm cache is off (package-manager-cache: false), which it would otherwise turn on as
+      # soon as package.json names npm in packageManager or devEngines.packageManager. A signed release must not restore
+      # anything that an earlier run could have written to a cache, including a run dispatched with another checkout_ref.
+      # scripts/release-workflow-caches.test.js checks all of this, and that no action is added without being listed there.
       - name: Install dependencies
         run: npm run ci:deps
 
@@ -540,6 +543,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
+          package-manager-cache: false
 
       - name: Verify assets, manifest and signatures
         shell: bash
