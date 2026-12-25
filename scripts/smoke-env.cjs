@@ -6,6 +6,14 @@ const path = require('node:path');
 // The runtime starts the bundled Node first and falls back to `node` on PATH. A smoke that
 // leaves a host Node on PATH therefore passes even when the packaged Node is missing or
 // unusable, so it cannot show that an install needs no Node of its own.
+//
+// The runtime launches Node from its own directory, so a relative entry resolves somewhere this
+// check never looked and is dropped, and an emptied POSIX PATH would be one empty entry, which
+// is the current directory.
+function isAbsoluteEntry(dir, windows) {
+  return windows ? /^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/])/.test(dir) : dir.startsWith('/');
+}
+
 function envWithoutNodeOnPath(env, { platform = process.platform, exists = fs.existsSync } = {}) {
   const windows = platform === 'win32';
   const delimiter = windows ? ';' : ':';
@@ -26,13 +34,13 @@ function envWithoutNodeOnPath(env, { platform = process.platform, exists = fs.ex
       // An empty POSIX entry means the current directory, so it is not kept either.
       const dir = windows ? entry.trim().replace(/^"(.*)"$/, '$1') : entry;
       if (!dir) continue;
-      if (exists(join(dir, nodeFile))) {
+      if (!isAbsoluteEntry(dir, windows) || exists(join(dir, nodeFile))) {
         if (!removed.includes(dir)) removed.push(dir);
       } else {
         kept.push(entry);
       }
     }
-    next[key] = kept.join(delimiter);
+    next[key] = kept.length === 0 && !windows ? '/dev/null' : kept.join(delimiter);
   }
 
   return { env: next, removed };
