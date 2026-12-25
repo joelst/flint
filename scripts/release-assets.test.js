@@ -620,10 +620,10 @@ describe('version precedence', () => {
 
 describe('release verification command', () => {
   it('parses the flags the workflow passes', () => {
-    expect(parseArguments(['--tag', 'v0.12.0-1', '--channel', 'evaluation', '--repo', 'a/b', '--windows-bundles', 'nsis', '--previous-tag', 'v0.10.0', '--commit', 'abc', '--published', '--dir', 'x', '--offline']))
+    expect(parseArguments(['--tag', 'v0.12.0-1', '--channel', 'evaluation', '--repo', 'a/b', '--windows-bundles', 'nsis', '--previous-tag', 'v0.10.0', '--commit', 'abc', '--published', '--dir', 'x', '--offline', '--config-root', 'built']))
       .toMatchObject({
         tag: 'v0.12.0-1', version: '0.12.0-1', channel: 'evaluation', repo: 'a/b', windowsBundles: ['nsis'],
-        previousTag: 'v0.10.0', commit: 'abc', published: true, dir: 'x', offline: true,
+        previousTag: 'v0.10.0', commit: 'abc', published: true, dir: 'x', offline: true, configRoot: 'built',
       });
     expect(parseArguments(['--tag', 'v1.0.0'])).toMatchObject({ channel: 'stable', published: false, windowsBundles: ['msi', 'nsis'] });
   });
@@ -635,6 +635,7 @@ describe('release verification command', () => {
     [['--tag', 'v1.0.0', '--offline'], '--offline requires --dir'],
     [['--tag', 'v1.0.0', '--windows-bundles', 'msi,zip'], '--windows-bundles must list'],
     [['--tag', 'v1.0.0', '--repo'], '--repo requires a value'],
+    [['--tag', 'v1.0.0', '--config-root'], '--config-root requires a value'],
     [['--tag', 'v1.0.0', '--bogus'], 'Unknown argument --bogus'],
   ])('rejects %j', (argv, message) => {
     expect(() => parseArguments(argv)).toThrow(message);
@@ -703,6 +704,29 @@ describe('release verification command', () => {
       const { failures } = run(release);
       expect(failures).toHaveLength(3);
       expect(failures.every((message) => /signed with key/.test(message))).toBe(true);
+    });
+
+    // The release job runs the script from the workflow's own revision, and the built commit is a second checkout.
+    describe('a built commit checked out apart from the script', () => {
+      const quiet = { log() {}, error() {} };
+
+      it('takes the updater key from that checkout, not from the one the script is in', () => {
+        const release = buildRelease();
+        // Without a root of its own the script reads this repository's tauri.conf.json, whose key did not sign the fixture.
+        expect(verifyRelease(release.options, quiet).filter((message) => /signed with key/.test(message))).toHaveLength(3);
+        expect(verifyRelease({ ...release.options, configRoot: release.root }, quiet)).toEqual([]);
+      });
+
+      it('reads the previous release key where the tags are, in that checkout', () => {
+        const release = buildRelease();
+        const seen = [];
+        const readPreviousConfig = (tag, cwd) => {
+          seen.push([tag, cwd]);
+          return JSON.stringify({ plugins: { updater: { pubkey: release.signer.pubkey } } });
+        };
+        expect(verifyRelease({ ...release.options, previousTag: 'v1.2.2', configRoot: release.root }, quiet, { readPreviousConfig })).toEqual([]);
+        expect(seen).toEqual([['v1.2.2', release.root]]);
+      });
     });
 
     it('fails when the dmg or latest.json is missing', () => {

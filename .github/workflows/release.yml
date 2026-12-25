@@ -466,6 +466,9 @@ jobs:
   # A missing asset, a manifest that disagrees with the files, or a signature that the key in the
   # app rejects fails here; publish the draft only after this job is green. Reading a draft needs
   # contents: write, which is why the permission is not contents: read.
+  # The script comes from the revision this workflow runs from, not from the built commit: a rebuild of an older
+  # tag has no verifier or an older one, and the checks that gate a release should not depend on the tree they
+  # check. The built commit is checked out beside it for the updater key and for the previous tag's key.
   verify-release:
     name: Verify draft release
     needs: [resolve, release]
@@ -474,10 +477,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the verifier
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Check out the built commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.resolve.outputs.commit }}
+          path: built
           fetch-depth: 0
           persist-credentials: false
 
@@ -495,11 +504,7 @@ jobs:
           WIN_BUNDLES: ${{ needs.release.outputs.win_bundles }}
           COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
-          if [ ! -f scripts/verify-release-assets.cjs ]; then
-            echo "::error::Commit $COMMIT predates scripts/verify-release-assets.cjs. Verify the draft from a newer checkout with: node scripts/verify-release-assets.cjs --tag v$VERSION --channel $CHANNEL --commit $COMMIT"
-            exit 1
-          fi
-          args=(--tag "v$VERSION" --channel "$CHANNEL" --windows-bundles "$WIN_BUNDLES" --commit "$COMMIT")
+          args=(--tag "v$VERSION" --channel "$CHANNEL" --windows-bundles "$WIN_BUNDLES" --commit "$COMMIT" --config-root built)
           # releases/latest skips drafts and prereleases, so it is the stable release installed apps run.
           # stderr stays out of the tag so a gh notice can never become part of --previous-tag.
           errors="$(mktemp)"

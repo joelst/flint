@@ -7,7 +7,7 @@
  * Usage:
  *   node scripts/verify-release-assets.cjs --tag v0.12.0 [--channel stable|evaluation]
  *     [--repo owner/name] [--windows-bundles msi,nsis] [--previous-tag v0.10.0]
- *     [--commit <sha>] [--published] [--dir <download dir>] [--offline]
+ *     [--commit <sha>] [--published] [--dir <download dir>] [--offline] [--config-root <built checkout>]
  *
  * Without --published the release must still be a draft; --commit is compared with its target commit and,
  * when the tag already exists, with the commit the tag points at, because publishing keeps an existing tag.
@@ -15,6 +15,10 @@
  * the directory given by --dir (no GitHub access, no upload digests); a symlink, FIFO or directory in it is reported
  * without being read, and one under the name of a release file is refused before a download. GitHub access
  * uses the `gh` CLI, so GH_TOKEN needs write access to see draft releases.
+ *
+ * The updater key and endpoint come from src-tauri/tauri.conf.json, and the previous tag's key from its git history,
+ * in the checkout this script is in. --config-root names another checkout for both, so the script can run from one
+ * revision while the commit that was built is checked out beside it, with its tags.
  */
 
 'use strict';
@@ -33,7 +37,7 @@ function parseArguments(argv) {
   const options = { channel: 'stable', published: false, offline: false, windowsBundles: ['msi', 'nsis'] };
   const valueFlags = new Map([
     ['--tag', 'tag'], ['--channel', 'channel'], ['--repo', 'repo'], ['--previous-tag', 'previousTag'],
-    ['--commit', 'commit'], ['--dir', 'dir'], ['--windows-bundles', 'windowsBundles'],
+    ['--commit', 'commit'], ['--dir', 'dir'], ['--windows-bundles', 'windowsBundles'], ['--config-root', 'configRoot'],
   ]);
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index];
@@ -120,7 +124,7 @@ function resolveTagCommit(repo, tag, run = gh) {
 
 const githubAccess = { findRelease, downloadAsset, resolveTagCommit };
 
-function verifyRelease(options, log = console, { configRoot = root, readPreviousConfig = readTaggedConfig, github = githubAccess } = {}) {
+function verifyRelease(options, log = console, { configRoot = options.configRoot || root, readPreviousConfig = readTaggedConfig, github = githubAccess } = {}) {
   const results = [];
   const pass = (message) => { log.log(`✓ ${message}`); };
   const fail = (message) => { log.error(`✗ ${message}`); results.push(message); };
