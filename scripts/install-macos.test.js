@@ -590,6 +590,27 @@ suite(`install-macos.sh${bash ? '' : ' (skipped: no bash found; install Git for 
     expect(run.urls).toEqual([API_LATEST]);
   });
 
+  // "main" alone is a complete command, so a download cut off inside the last line must not leave one:
+  // it would run without --version and install the latest release instead of the one asked for.
+  it('runs nothing when the stream ends inside the final command line', async () => {
+    const start = scriptText.lastIndexOf('\n', scriptText.length - 2) + 1;
+    const finalLine = scriptText.slice(start, -1);
+    const args = ['--version', 'v9.9.9'];
+    const fixtures = {
+      ...stable({ tag: 'v10.0.0' }),
+      [apiTag('v9.9.9')]: releaseJson(),
+      [assetUrl('v9.9.9')]: archive.bytes,
+    };
+    const cuts = Array.from({ length: finalLine.length }, (_, length) => start + length);
+    const runs = await Promise.all(cuts.map((cut) => install({ args, fixtures, script: scriptText.slice(0, cut) })));
+    const ran = cuts.filter((_, index) => runs[index].calls.length > 0 || listFiles(runs[index].dest).length > 0);
+    expect(ran.map((cut) => scriptText.slice(start, cut))).toEqual([]);
+
+    const whole = await install({ args, fixtures, script: scriptText.slice(0, -1) });
+    expect(whole.status, whole.stderr).toBe(0);
+    expect(whole.urls).toEqual([apiTag('v9.9.9'), assetUrl('v9.9.9')]);
+  });
+
   it('runs nothing when the script arrives truncated', async () => {
     const cut = scriptText.indexOf('  echo "Installed');
     expect(cut).toBeGreaterThan(0);

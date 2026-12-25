@@ -229,4 +229,6 @@ main() {
   echo "Installed $DEST/$APP_NAME — launch it from Applications or Spotlight."
 }
 
-main "$@"
+# A brace group is read whole before it runs, so a download cut off inside this line runs nothing
+# (a bare "main" would run without the arguments).
+{ main "$@"; }
