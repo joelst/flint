@@ -480,6 +480,8 @@ jobs:
       - name: Check out the verifier
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # By SHA: without it a tag-push run fetches the tag by name, which fails once the tag has moved or gone.
+          ref: ${{ github.sha }}
           persist-credentials: false
 
       - name: Check out the built commit

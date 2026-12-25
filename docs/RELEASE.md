@@ -215,7 +215,7 @@ Run the same check from a workstation (`gh` needs write access to see a draft):
 npm run verify:release-assets -- --tag vX.Y.Z --channel stable --commit <built commit sha> --previous-tag vA.B.C
 ```
 
-Pass `--published` to check a release after it is public. A published release must not be a draft, and `--commit` is then compared with the commit the tag points at (the tag must exist), because GitHub may report a branch name instead of a commit in the release's `target_commitish` once a draft built from a dispatch run is published in the UI (v0.10.0 does). An asset with no upload digest only warns there, since a release published before GitHub recorded digests has none. The updater key and endpoint are read from `src-tauri/tauri.conf.json` in the checkout the script is in, and the previous tag's key from that checkout's git history; `--config-root <dir>` reads them from another checkout instead, such as a worktree of the tag being checked with its tags (`git worktree add --detach ../flint-v0.10.0 v0.10.0`), which is how the job runs.
+Pass `--published` to check a release after it is public. A published release must not be a draft, and `--commit` is then compared with the commit the tag points at (the tag must exist), because GitHub may report a branch name instead of a commit in the release's `target_commitish` once a draft built from a dispatch run is published in the UI (v0.10.0 does). An asset with no upload digest only warns there, since a release published before GitHub recorded digests has none. The updater key and endpoint are read from `src-tauri/tauri.conf.json` in the checkout the script is in, and the previous tag's key from that checkout's git history; `--config-root <dir>` reads them from another checkout instead, such as a worktree of the tag being checked, with its tags (`git worktree add --detach ../flint-v0.10.0 v0.10.0`); the job does the same with a second checkout of the built commit.
 
 ### Dry run (no tag)
 
@@ -242,7 +242,7 @@ To rebuild that existing source without retagging:
 3. Set `version` to the release version, for example `0.7.0`.
 4. Set `checkout_ref` to the tag to build, for example `v0.7.0`.
 
-This runs the fixed workflow under the `release` environment while checking out the tagged source for the build. The release must still be a draft; a published release is refused. **Verify draft release** checks the rebuild by today's rules (the script comes from the workflow's revision, the updater key from the tag), so a tag that differs from them, for example one with another updater key than the latest release, fails with the first difference and has to be checked by hand.
+This runs the fixed workflow under the `release` environment while checking out the tagged source for the build. The release must still be a draft; a published release is refused. **Verify draft release** checks the rebuild by today's rules (the script comes from the workflow's revision, the updater key from the tag), so a tag that does not meet them, for example a stable version that is not newer than the latest published release or one with another updater key, fails and has to be checked by hand.
 
 ### Expected artifacts
 
