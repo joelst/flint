@@ -245,9 +245,9 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
     }
     let manifest;
     try {
-      manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+      manifest = assets.parseUpdaterManifest(fs.readFileSync(manifestPath));
     } catch (error) {
-      fail(`latest.json is not valid JSON: ${error.message}`);
+      fail(error.name === 'SyntaxError' ? `latest.json is not valid JSON: ${error.message}` : error.message);
       return results;
     }
     const manifestProblems = assets.checkUpdaterManifest(manifest, {

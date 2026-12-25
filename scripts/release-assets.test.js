@@ -18,6 +18,7 @@ const {
   formatKeyId,
   parsePublicKey,
   parseSignature,
+  parseUpdaterManifest,
   trustedCommentFields,
   verifySignedFile,
 } = require('./release-assets.cjs');
@@ -126,10 +127,87 @@ describe('minisign signature verification', () => {
     expect(() => parsePublicKey(`${signer.pubkey.slice(0, 20)}!${signer.pubkey.slice(20)}`)).toThrow('updater public key is not valid base64');
   });
 
+  // Tauri decodes the key and the signature with std::str::from_utf8, which rejects bytes that Buffer#toString would
+  // replace with U+FFFD, so a malformed comment must not pass here.
+  describe('text that is not valid UTF-8', () => {
+    const signer = createSigner();
+    const good = signer.sign(bytes, 'file:asset.bin');
+    const replaced = (encoded, marker, replacement) => {
+      const decoded = Buffer.from(encoded, 'base64');
+      const at = decoded.indexOf(marker);
+      expect(at).toBeGreaterThan(-1);
+      return Buffer.concat([decoded.subarray(0, at), Buffer.from(replacement), decoded.subarray(at + marker.length)]).toString('base64');
+    };
+
+    it.each([
+      ['a stray 0xff byte', [0xff]],
+      ['a truncated three-byte sequence', [0xe2, 0x82]],
+      ['a lone continuation byte', [0x80]],
+      ['an overlong encoding', [0xc0, 0xaf]],
+    ])('rejects %s in the untrusted comment, the trusted comment and the key comment', (_name, replacement) => {
+      expect(() => parseSignature(replaced(good, 'tauri secret key', replacement))).toThrow('signature is not valid UTF-8');
+      expect(() => parseSignature(replaced(good, 'file:asset.bin', replacement))).toThrow('signature is not valid UTF-8');
+      expect(() => parsePublicKey(replaced(signer.pubkey, 'minisign public key', replacement))).toThrow('updater public key is not valid UTF-8');
+    });
+
+    it('accepts valid multibyte UTF-8 in the untrusted comment, which the updater decodes too', () => {
+      const signature = parseSignature(replaced(good, 'tauri secret key', Buffer.from('clé 😀')));
+      expect(verifySignedFile(parsePublicKey(signer.pubkey), signature, write(bytes))).toEqual([]);
+    });
+
+    it('does not drop a byte-order mark, so the file fails the minisign header check', () => {
+      const withBom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(good, 'base64')]).toString('base64');
+      expect(() => parseSignature(withBom)).toThrow('signature is not a minisign file');
+    });
+  });
+
   it('reads the signed fields from a trusted comment', () => {
     expect(trustedCommentFields('timestamp:17\tfile:a.msi\tversion:1.0.0-1\tbroken')).toEqual({
       timestamp: '17', file: 'a.msi', version: '1.0.0-1',
     });
+  });
+});
+
+// Tauri's reqwest response.json() is serde_json::from_slice over the raw body: it rejects bytes that are not UTF-8 and a
+// lone surrogate escape such as \ud800, either of which JSON.parse over a lossy Buffer#toString would let through.
+describe('reading latest.json the way Tauri does', () => {
+  const text = (value) => Buffer.from(value);
+  const inNotes = (...parts) => Buffer.concat([text('{"version":"1.0.0","notes":"a'), ...parts, text('b"}')]);
+  const LONE_SURROGATE = 'latest.json has a lone surrogate escape in a string or key; Tauri rejects the whole manifest';
+
+  it('keeps valid multibyte text and a surrogate pair written as escapes', () => {
+    expect(parseUpdaterManifest(text('{"version":"1.0.0","notes":"clé \\ud83d\\ude00 😀"}'))).toEqual({ version: '1.0.0', notes: 'clé 😀 😀' });
+  });
+
+  it('reads null, numbers and booleans, which the optional fields and unknown keys may hold', () => {
+    const json = '{"version":"1.0.0","notes":null,"url":null,"extra":[1,true,null,{"k":null}]}';
+    expect(parseUpdaterManifest(text(json))).toEqual(JSON.parse(json));
+  });
+
+  it.each([
+    ['a stray 0xff byte', inNotes(Buffer.from([0xff]))],
+    ['a truncated three-byte sequence', inNotes(Buffer.from([0xe2, 0x82]))],
+    ['a lone continuation byte', inNotes(Buffer.from([0x80]))],
+    ['an overlong encoding', inNotes(Buffer.from([0xc0, 0xaf]))],
+  ])('rejects %s inside a string', (_name, bytes) => {
+    expect(() => parseUpdaterManifest(bytes)).toThrow('latest.json is not valid UTF-8');
+  });
+
+  it.each([
+    ['a leading surrogate in a value', '{"notes":"\\ud800"}'],
+    ['a trailing surrogate in a value', '{"notes":"\\udc00"}'],
+    ['a leading surrogate followed by other text', '{"notes":"\\ud83d x"}'],
+    ['a surrogate in a key', '{"\\ud800":"x"}'],
+    ['a surrogate in a nested object', '{"platforms":{"windows-x86_64":{"url":"a\\ud800"}}}'],
+    ['a surrogate in a nested key', '{"platforms":{"\\udc00":{}}}'],
+    ['a surrogate in an array', '{"platforms":["ok","\\ud800"]}'],
+  ])('rejects %s', (_name, json) => {
+    expect(() => parseUpdaterManifest(text(json))).toThrow(LONE_SURROGATE);
+  });
+
+  it('still rejects a byte-order mark and text that is not JSON', () => {
+    expect(() => parseUpdaterManifest(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), text('{}')]))).toThrow(SyntaxError);
+    expect(() => parseUpdaterManifest(text('{'))).toThrow(SyntaxError);
   });
 });
 
@@ -606,6 +684,25 @@ describe('release verification command', () => {
       const release = buildRelease();
       fs.writeFileSync(path.join(release.dir, 'latest.json'), '{');
       expect(run(release).failures[0]).toMatch(/^latest\.json is not valid JSON/);
+    });
+
+    it('fails on a latest.json that Tauri could not read as text, and accepts valid multibyte text', () => {
+      const release = buildRelease();
+      const manifestPath = path.join(release.dir, 'latest.json');
+      const rest = fs.readFileSync(manifestPath).subarray(1);
+      const withNotes = (...parts) => fs.writeFileSync(manifestPath, Buffer.concat([Buffer.from('{"notes":"'), ...parts, Buffer.from('",'), rest]));
+      withNotes(Buffer.from('clé 😀'));
+      expect(run(release)).toEqual({ failures: [], errors: [] });
+      withNotes(Buffer.from([0xff]));
+      expect(run(release).failures).toEqual(['latest.json is not valid UTF-8']);
+      withNotes(Buffer.from('\\ud800'));
+      expect(run(release).failures).toEqual(['latest.json has a lone surrogate escape in a string or key; Tauri rejects the whole manifest']);
+    });
+
+    it('fails on a signature file holding a raw invalid byte, which the lossy read would turn into U+FFFD', () => {
+      const release = buildRelease();
+      fs.appendFileSync(path.join(release.dir, 'Flint_1.2.3_x64_en-US.msi.sig'), Buffer.from([0xff]));
+      expect(run(release).failures).toContain('Flint_1.2.3_x64_en-US.msi: signature is not valid base64');
     });
 
     it('fails on a non-canonical updater endpoint', () => {

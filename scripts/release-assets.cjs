@@ -27,9 +27,20 @@ function decodeBase64(text, what) {
   return bytes;
 }
 
+// Tauri decodes the minisign key and signature text with std::str::from_utf8 and the manifest with serde_json::from_slice,
+// both of which reject the malformed UTF-8 that Buffer#toString('utf8') silently turns into U+FFFD. ignoreBOM keeps a
+// leading byte-order mark in the text, as toString does, so it still fails the header or JSON check that follows.
+function decodeUtf8(bytes, what) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error(`${what} is not valid UTF-8`);
+  }
+}
+
 function decodeMinisignFile(encoded, what) {
   if (typeof encoded !== 'string' || encoded.trim() === '') throw new Error(`${what} is empty`);
-  const lines = decodeBase64(encoded.trim(), what).toString('utf8').split(/\r?\n/);
+  const lines = decodeUtf8(decodeBase64(encoded.trim(), what), what).split(/\r?\n/);
   if (!lines[0].startsWith('untrusted comment:')) throw new Error(`${what} is not a minisign file`);
   return lines;
 }
@@ -197,6 +208,33 @@ function isAbsoluteUrl(value) {
   }
 }
 
+// serde_json also rejects a lone surrogate escape such as \ud800 in a string or a key, which JSON.parse keeps. Malformed
+// bytes are refused before this runs, so a lone surrogate in the parsed value can only have come from an escape.
+function hasLoneSurrogate(root) {
+  const pending = [root];
+  while (pending.length > 0) {
+    const value = pending.pop();
+    if (typeof value === 'string') {
+      if (!value.isWellFormed()) return true;
+    } else if (value !== null && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        if (!key.isWellFormed()) return true;
+        pending.push(child);
+      }
+    }
+  }
+  return false;
+}
+
+// Reads the bytes of a downloaded latest.json the way the updater's response.json() does.
+function parseUpdaterManifest(bytes) {
+  const manifest = JSON.parse(decodeUtf8(bytes, 'latest.json'));
+  if (hasLoneSurrogate(manifest)) {
+    throw new Error('latest.json has a lone surrogate escape in a string or key; Tauri rejects the whole manifest');
+  }
+  return manifest;
+}
+
 function platformsFor(updaterAssets) {
   const required = {};
   for (const name of updaterAssets) {
@@ -329,6 +367,7 @@ module.exports = {
   hashFile,
   parsePublicKey,
   parseSignature,
+  parseUpdaterManifest,
   trustedCommentFields,
   verifySignedFile,
 };
