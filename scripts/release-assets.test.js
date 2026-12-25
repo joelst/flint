@@ -403,6 +403,21 @@ describe('release record', () => {
     expect(checkReleaseRecord(draft({ draft: false, assets: [asset({ digest: undefined })] }), options({ published: true })))
       .toEqual({ problems: [], warnings: ['Flint.msi has no upload digest'] });
   });
+
+  it('compares the downloaded size with the size the release lists, which is all a release without digests offers', () => {
+    const undigested = (actualSizes) => checkReleaseRecord(
+      draft({ draft: false, assets: [asset({ digest: undefined })] }),
+      options({ published: true, actualDigests: {}, actualSizes }),
+    ).problems;
+    expect(undigested({ 'Flint.msi': 10 })).toEqual([]);
+    expect(undigested({ 'Flint.msi': 4 })).toEqual(['Flint.msi downloaded 4 bytes but the release lists 10']);
+    expect(undigested({ 'Flint.msi': 11 })).toEqual(['Flint.msi downloaded 11 bytes but the release lists 10']);
+    expect(undigested({ 'Flint.msi': 0 })).toEqual(['Flint.msi downloaded 0 bytes but the release lists 10']);
+    // A file that was not downloaded has nothing to compare, and an empty upload is already reported as empty.
+    expect(undigested({})).toEqual([]);
+    expect(checkReleaseRecord(draft({ assets: [asset({ size: 0 })] }), options({ actualSizes: { 'Flint.msi': 3 } })).problems)
+      .toEqual(['Flint.msi is empty']);
+  });
 });
 
 describe('version precedence', () => {
@@ -756,6 +771,23 @@ describe('release verification command', () => {
 
         it('fails when the tag cannot be resolved', () => {
           expect(verify(published({ tagCommit: new Error('Not Found') })).failures).toEqual(['could not resolve tag v1.2.3: Not Found']);
+        });
+
+        // The DMG has no updater signature, so with no upload digest its size is all that can catch a
+        // download that stopped early. The intact download is the positive control.
+        it('fails when a download is shorter than the release lists and no digest vouches for it', () => {
+          const online = published();
+          const dmg = online.releaseRecord.assets.find((entry) => entry.name.endsWith('.dmg'));
+          delete dmg.digest;
+          const cutShort = {
+            ...online.github,
+            downloadAsset: (repo, entry, destination) => {
+              online.github.downloadAsset(repo, entry, destination);
+              if (entry.name === dmg.name) fs.truncateSync(destination, dmg.size - 1);
+            },
+          };
+          expect(verify(online).failures).toEqual([]);
+          expect(verify(online, cutShort).failures).toEqual([`${dmg.name} downloaded ${dmg.size - 1} bytes but the release lists ${dmg.size}`]);
         });
 
         it('fails when the tag does not exist', () => {

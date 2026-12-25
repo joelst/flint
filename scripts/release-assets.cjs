@@ -141,11 +141,12 @@ function checkAssetInventory(assetNames, version, options) {
 /**
  * Problems with the release record itself: draft or published state, the prerelease flag, the
  * commit it will tag, and the state, size and digest of every uploaded asset. `actualDigests`
- * maps an asset name to the `sha256:<hex>` of the bytes that were downloaded for it. A draft asset
- * with no upload digest is a problem because nothing can be compared; a published release may
- * predate upload digests, so there it is only a warning.
+ * maps an asset name to the `sha256:<hex>` of the bytes that were downloaded for it, and
+ * `actualSizes` to how many bytes that was. A draft asset with no upload digest is a problem
+ * because nothing can be compared; a published release may predate upload digests, so there it
+ * is only a warning, and the size is then the one thing a short download can be caught by.
  */
-function checkReleaseRecord(release, { version, channel, published, commit, actualDigests = {} }) {
+function checkReleaseRecord(release, { version, channel, published, commit, actualDigests = {}, actualSizes = {} }) {
   const problems = [];
   const warnings = [];
   const state = (draft) => (draft ? 'a draft' : 'published');
@@ -165,6 +166,9 @@ function checkReleaseRecord(release, { version, channel, published, commit, actu
       else problems.push(`${asset.name} has no upload digest, so the download cannot be compared with the upload`);
     } else if (actualDigests[asset.name] !== undefined && actualDigests[asset.name] !== asset.digest) {
       problems.push(`${asset.name} digest ${actualDigests[asset.name]} differs from the uploaded ${asset.digest}`);
+    }
+    if (asset.size && actualSizes[asset.name] !== undefined && actualSizes[asset.name] !== asset.size) {
+      problems.push(`${asset.name} downloaded ${actualSizes[asset.name]} bytes but the release lists ${asset.size}`);
     }
   }
   return { problems, warnings };

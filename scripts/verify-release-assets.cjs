@@ -183,11 +183,13 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
       // release is never used as a path; anything else is reported by the inventory check below.
       const expectedNames = assets.expectedAssets(normalized, { windowsBundles: options.windowsBundles }).all;
       const actualDigests = {};
+      const actualSizes = {};
       for (const asset of listing) {
         if (!expectedNames.includes(asset.name)) continue;
         const destination = path.join(workDirectory, asset.name);
         github.downloadAsset(options.repo, asset, destination);
         actualDigests[asset.name] = `sha256:${assets.hashFile(destination, 'sha256').toString('hex')}`;
+        actualSizes[asset.name] = fs.statSync(destination).size;
       }
       // Once published, the tag is what decides the commit: GitHub may then report a branch name in
       // target_commitish, as it does for v0.10.0.
@@ -197,6 +199,7 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
         published: options.published,
         commit: options.published ? undefined : options.commit,
         actualDigests,
+        actualSizes,
       });
       const compared = listing.filter((asset) => asset.digest && actualDigests[asset.name] !== undefined).length;
       if (record.problems.length === 0) pass(`release ${options.tag} record is consistent: ${options.published ? 'published' : 'draft'}, prerelease=${release.prerelease}, ${compared} of ${listing.length} assets match their upload digests`);
