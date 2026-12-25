@@ -127,6 +127,27 @@ describe('minisign signature verification', () => {
     expect(() => parsePublicKey(`${signer.pubkey.slice(0, 20)}!${signer.pubkey.slice(20)}`)).toThrow('updater public key is not valid base64');
   });
 
+  // Tauri hands the configured public key to a strict base64 decoder without trimming it, so a key pasted into
+  // tauri.conf.json with a stray space or line break stops every update although the file looks fine.
+  it.each([
+    ['a trailing line feed', (key) => `${key}\n`],
+    ['a trailing carriage return and line feed', (key) => `${key}\r\n`],
+    ['a trailing space', (key) => `${key} `],
+    ['a leading space', (key) => ` ${key}`],
+  ])('refuses a public key with %s, which the updater does not trim', (_name, decorate) => {
+    const { pubkey } = createSigner();
+    expect(parsePublicKey(pubkey).key).toHaveLength(32);
+    expect(() => parsePublicKey(decorate(pubkey))).toThrow('updater public key is not valid base64');
+  });
+
+  // A .sig file may end with a line break and the updater never reads that file; the signature it does read is the
+  // manifest's copy, which checkUpdaterManifest requires to equal the trimmed file exactly.
+  it('still reads a signature file that is padded with whitespace', () => {
+    const signature = createSigner().sign(bytes, 'file:asset.bin');
+    expect(parseSignature(`${signature}\n`).algorithm).toBe('ED');
+    expect(parseSignature(` ${signature}\r\n`).algorithm).toBe('ED');
+  });
+
   // Tauri decodes the key and the signature with std::str::from_utf8, which rejects bytes that Buffer#toString would
   // replace with U+FFFD, so a malformed comment must not pass here.
   describe('text that is not valid UTF-8', () => {
@@ -159,6 +180,16 @@ describe('minisign signature verification', () => {
       const withBom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(good, 'base64')]).toString('base64');
       expect(() => parseSignature(withBom)).toThrow('signature is not a minisign file');
     });
+  });
+
+  // The updater takes the first version field of the trusted comment (find_map over the tab-separated fields), so a
+  // repeated field must not let a later value replace it.
+  it('keeps the first of a repeated trusted comment field', () => {
+    expect(trustedCommentFields('file:a.msi\tversion:9.9.9\tfile:b.msi\tversion:1.0.0')).toEqual({
+      file: 'a.msi', version: '9.9.9',
+    });
+    expect(trustedCommentFields('toString:a\ttoString:b')).toEqual({ toString: 'a' });
+    expect(trustedCommentFields(':x\tversion:1')).toEqual({ version: '1' });
   });
 
   it('reads the signed fields from a trusted comment', () => {
@@ -400,6 +431,13 @@ describe('the published v0.10.0 release', () => {
     const wrongVersion = build('file:Flint_2.0.0_x64_en-US.msi\tversion:1.0.0');
     expect(checkUpdaterManifest(wrongVersion.manifest, { ...base, signatureTexts: wrongVersion.signatureTexts }).join('\n'))
       .toContain('signed version is 1.0.0; expected 2.0.0');
+    // The updater reads the first version field, so a repeated one is judged by its first value.
+    const firstWrong = build('file:Flint_2.0.0_x64_en-US.msi\tversion:1.0.0\tversion:2.0.0');
+    expect(checkUpdaterManifest(firstWrong.manifest, { ...base, signatureTexts: firstWrong.signatureTexts }).join('\n'))
+      .toContain('signed version is 1.0.0; expected 2.0.0');
+    const firstRight = build('file:Flint_2.0.0_x64_en-US.msi\tversion:2.0.0\tversion:1.0.0');
+    expect(checkUpdaterManifest(firstRight.manifest, { ...base, signatureTexts: firstRight.signatureTexts }).join('\n'))
+      .not.toContain('signed version');
     expect(checkUpdaterManifest(null, base)).toEqual(['latest.json is not a JSON object']);
   });
 });
@@ -703,6 +741,14 @@ describe('release verification command', () => {
       const release = buildRelease();
       fs.appendFileSync(path.join(release.dir, 'Flint_1.2.3_x64_en-US.msi.sig'), Buffer.from([0xff]));
       expect(run(release).failures).toContain('Flint_1.2.3_x64_en-US.msi: signature is not valid base64');
+    });
+
+    it('fails on an updater key padded with whitespace in tauri.conf.json, which the updater does not trim', () => {
+      const release = buildRelease();
+      release.writeConfig(`${release.signer.pubkey}\n`);
+      expect(run(release).failures).toEqual(['updater public key is not valid base64']);
+      release.writeConfig(release.signer.pubkey);
+      expect(run(release)).toEqual({ failures: [], errors: [] });
     });
 
     it('fails on a non-canonical updater endpoint', () => {

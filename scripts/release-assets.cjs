@@ -38,9 +38,13 @@ function decodeUtf8(bytes, what) {
   }
 }
 
-function decodeMinisignFile(encoded, what) {
+// The updater decodes the configured public key with a strict base64 decoder and no trimming, so a key with a stray
+// space or line break in tauri.conf.json stops every update; by default the text is decoded exactly as given. A .sig
+// file read from disk may be padded with whitespace, which is harmless because the updater never reads that file, so
+// parseSignature trims it; the manifest's own copy, which the updater does read, must equal the trimmed file.
+function decodeMinisignFile(encoded, what, { trim = false } = {}) {
   if (typeof encoded !== 'string' || encoded.trim() === '') throw new Error(`${what} is empty`);
-  const lines = decodeUtf8(decodeBase64(encoded.trim(), what), what).split(/\r?\n/);
+  const lines = decodeUtf8(decodeBase64(trim ? encoded.trim() : encoded, what), what).split(/\r?\n/);
   if (!lines[0].startsWith('untrusted comment:')) throw new Error(`${what} is not a minisign file`);
   return lines;
 }
@@ -55,7 +59,7 @@ function parsePublicKey(encoded) {
 }
 
 function parseSignature(encoded) {
-  const lines = decodeMinisignFile(encoded, 'signature');
+  const lines = decodeMinisignFile(encoded, 'signature', { trim: true });
   const bytes = decodeBase64(lines[1] || '', 'signature');
   const algorithm = bytes.subarray(0, 2).toString('latin1');
   if (bytes.length !== 74 || (algorithm !== ALGORITHM_PLAIN && algorithm !== ALGORITHM_PREHASHED)) {
@@ -74,11 +78,15 @@ function parseSignature(encoded) {
   };
 }
 
+// The updater takes the first version field of the trusted comment (find_map over the tab-separated fields), so the
+// first of a repeated field is the one that counts.
 function trustedCommentFields(comment) {
   const fields = {};
   for (const part of String(comment).split('\t')) {
     const colon = part.indexOf(':');
-    if (colon > 0) fields[part.slice(0, colon)] = part.slice(colon + 1);
+    if (colon <= 0) continue;
+    const key = part.slice(0, colon);
+    if (!Object.hasOwn(fields, key)) fields[key] = part.slice(colon + 1);
   }
   return fields;
 }
