@@ -180,7 +180,7 @@ FLINT_RUNTIME_SMOKE=1  # set by the script
 npm run smoke:runtime
 ```
 
-The app starts, waits until the sidecar is ready, then exits 0. It does not download a model. CI runs this on Windows only.
+The app starts, waits until the sidecar is ready, then exits 0. It does not download a model. The script removes every PATH directory that holds a `node` executable first, so a pass shows the packaged Node started the sidecar; with a host Node left on PATH, a missing bundled Node would fall back to it and still pass. CI runs this on Windows only.
 
 ## Embeddings (0.9.0 path)
 
