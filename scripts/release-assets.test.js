@@ -172,6 +172,54 @@ describe('the published v0.10.0 release', () => {
     expect(checkUpdaterManifest(changed, context).join('\n')).toContain(expected);
   });
 
+  it.each([
+    ['a date alone', '2026-01-01'],
+    ['no time zone', '2026-01-01T00:00:00'],
+    ['no seconds', '2026-01-01T00:00Z'],
+    ['free text', 'Jan 1, 2026'],
+    ['slashes', '2026/01/01'],
+    ['a space in place of the T', '2026-01-01 00:00:00Z'],
+    ['an offset without a colon', '2026-01-01T00:00:00+0200'],
+    ['an offset hour of 24', '2026-01-01T00:00:00+24:00'],
+    ['an offset minute of 60', '2026-01-01T00:00:00+02:60'],
+    ['a day the month does not have', '2026-02-31T00:00:00Z'],
+    ['February 29 in a common year', '2026-02-29T00:00:00Z'],
+    ['February 29 in a century year that is not a leap year', '2100-02-29T00:00:00Z'],
+    ['a 13th month', '2026-13-01T00:00:00Z'],
+    ['hour 24', '2026-01-01T24:00:00Z'],
+    ['minute 60', '2026-01-01T00:60:00Z'],
+    ['second 60', '2026-01-01T00:00:60Z'],
+    ['a trailing word', '2026-01-01T00:00:00Z later'],
+    ['a trailing line feed', '2026-01-01T00:00:00Z\n'],
+    ['a two-digit year', '26-01-01T00:00:00Z'],
+    ['a fraction with no digits', '2026-01-01T00:00:00.Z'],
+    ['day 0', '2026-01-00T00:00:00Z'],
+    ['day 31 of a 30-day month', '2026-04-31T00:00:00Z'],
+    ['an array holding a valid timestamp', ['2026-01-01T00:00:00Z']],
+    ['a leading space', ' 2026-01-01T00:00:00Z'],
+    ['a number', 1767225600],
+    ['an empty string', ''],
+  ])('fails when pub_date is %s, which Tauri cannot read', (_name, value) => {
+    const changed = manifest();
+    changed.pub_date = value;
+    expect(checkUpdaterManifest(changed, context)).toEqual(['latest.json pub_date is missing or not an RFC 3339 timestamp with a time zone']);
+  });
+
+  it.each([
+    ['whole seconds', '2026-01-01T00:00:00Z'],
+    ['fractional seconds as tauri-action writes them', '2026-10-07T19:23:03.679Z'],
+    ['nanoseconds', '2026-12-31T23:59:59.999999999Z'],
+    ['a positive offset', '2026-01-01T00:00:00+02:00'],
+    ['a negative half-hour offset', '2026-01-01T00:00:00-05:30'],
+    ['February 29 in a leap year', '2028-02-29T12:00:00Z'],
+    ['February 29 in a century year that is a leap year', '2000-02-29T00:00:00Z'],
+    ['the last day of a 30-day month', '2026-04-30T00:00:00Z'],
+  ])('accepts a pub_date with %s', (_name, value) => {
+    const changed = manifest();
+    changed.pub_date = value;
+    expect(checkUpdaterManifest(changed, context)).toEqual([]);
+  });
+
   it('fails when a signature file was never published', () => {
     const missing = { ...signatureTexts };
     delete missing['Flint_0.10.0_x64-setup.exe'];

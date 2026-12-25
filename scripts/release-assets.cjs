@@ -170,6 +170,19 @@ function checkReleaseRecord(release, { version, channel, published, commit, actu
   return { problems, warnings };
 }
 
+// Tauri reads pub_date as an RFC 3339 date-time and rejects the whole manifest otherwise, which would stop every
+// installed app from updating. Date.parse is far looser (a date alone, no time zone, 2026-02-31, "1"), so the
+// shape is spelled out. Only the upper-case T and Z that toISOString writes are accepted, and no second 60.
+function isRfc3339Timestamp(value) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second, offsetHour, offsetMinute] = match.slice(1).map((part) => Number(part ?? 0));
+  const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+  return day >= 1 && day <= daysInMonth && hour <= 23 && minute <= 59 && second <= 59 && offsetHour <= 23 && offsetMinute <= 59;
+}
+
 function platformsFor(updaterAssets) {
   const required = {};
   for (const name of updaterAssets) {
@@ -195,8 +208,8 @@ function checkUpdaterManifest(manifest, { repo, tag, version, updaterAssets, sig
   const problems = [];
   if (!manifest || typeof manifest !== 'object') return ['latest.json is not a JSON object'];
   if (manifest.version !== version) problems.push(`latest.json version is ${manifest.version}; expected ${version}`);
-  if (typeof manifest.pub_date !== 'string' || Number.isNaN(Date.parse(manifest.pub_date))) {
-    problems.push('latest.json pub_date is missing or not a date');
+  if (!isRfc3339Timestamp(manifest.pub_date)) {
+    problems.push('latest.json pub_date is missing or not an RFC 3339 timestamp with a time zone');
   }
   const platforms = manifest.platforms && typeof manifest.platforms === 'object' ? manifest.platforms : {};
   const required = platformsFor(updaterAssets);
