@@ -215,6 +215,12 @@ jobs:
       # tauri-action keeps the target of a draft that already exists, so a draft rebuilt at another commit
       # would still point at the old one and publishing it would tag the wrong commit. Both legs run this;
       # the second finds the target already corrected. A published release never reaches this step.
+      # The release action replaces assets only by name, and neither a signature nor an upload digest says
+      # which commit a file came from. A leg that does not rebuild a file (the rerun of one failed platform,
+      # say) would leave the other commit's copy in a draft that now claims this commit and still pass
+      # verification, so a draft built for another commit is emptied before it is moved; the verify job
+      # then fails until both legs have uploaded again. The assets go first so that a failure part-way
+      # leaves the old target, and the next attempt empties the draft again instead of finding it moved.
       # The update repeats the tag name: GitHub detaches the tag from a draft updated with only a new target
       # (it becomes untagged-<hash>), which neither this lookup nor the release action finds again, so a
       # second draft would be created and the old one left behind. The reply is checked for that reason.
@@ -235,14 +241,32 @@ jobs:
           while read -r id target; do
             if [ "$target" = "$COMMIT" ]; then
               echo "Draft $id for $TAG already targets $COMMIT."
-            else
-              echo "Draft $id for $TAG targets $target; pointing it at $COMMIT."
-              updated="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
-                -f tag_name="$TAG" -f target_commitish="$COMMIT" --jq '"\(.tag_name) \(.target_commitish)"')"
-              if [ "$updated" != "$TAG $COMMIT" ]; then
-                echo "::error::Draft $id answered '$updated' after the update; expected '$TAG $COMMIT'."
-                exit 1
+              continue
+            fi
+            echo "Draft $id for $TAG targets $target; deleting its assets and pointing it at $COMMIT."
+            assets="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[].id')"
+            for asset in $assets; do
+              # The other leg may have deleted it already, which is the state wanted.
+              if ! deleted="$(gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$asset" 2>&1)"; then
+                case "$deleted" in
+                  *"HTTP 404"*) ;;
+                  *)
+                    echo "::error::Could not delete asset $asset of draft $id: $deleted"
+                    exit 1
+                    ;;
+                esac
               fi
+            done
+            left="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$id/assets?per_page=100" --jq '.[].id')"
+            if [ -n "$left" ]; then
+              echo "::error::Draft $id still has assets after they were deleted: ${left//$'\n'/ }"
+              exit 1
+            fi
+            updated="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -f tag_name="$TAG" -f target_commitish="$COMMIT" --jq '"\(.tag_name) \(.target_commitish)"')"
+            if [ "$updated" != "$TAG $COMMIT" ]; then
+              echo "::error::Draft $id answered '$updated' after the update; expected '$TAG $COMMIT'."
+              exit 1
             fi
           done <<< "$drafts"
 
