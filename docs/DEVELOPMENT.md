@@ -26,7 +26,7 @@ End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node
 |---|---|
 | Stage script | `npm run ensure:node` → `scripts/ensure-bundled-node.cjs` |
 | Binary (gitignored) | `src-tauri/binaries/node-<target-triple>[.exe]` |
-| Version and archive hashes | `scripts/node-bundle-pins.json`. `NODE_BUNDLE_VERSION` picks another version only when that file pins it; `src-tauri/binaries/node-<target-triple>.VERSION` records the staged version |
+| Version and archive hashes | `scripts/node-bundle-pins.json`. `NODE_BUNDLE_VERSION` picks another version only when that file pins it. `src-tauri/binaries/node-<target-triple>.VERSION` records the staged version and `.SHA256` the pinned archive digest it was staged from; a stage whose version or digest differs from the pin, or that has no digest, is downloaded and verified again |
 | App selection | Prefer bundled → fall back to PATH `node` (dev) |
 | Override (build-time) | `VITE_FLINT_NODE_RUNTIME=auto\|bundled\|path` |
 

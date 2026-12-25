@@ -2,7 +2,8 @@
 //
 // Output (gitignored):
 //   src-tauri/binaries/node-<target-triple>[.exe]
-//   src-tauri/binaries/node-<target-triple>.VERSION
+//   src-tauri/binaries/node-<target-triple>.VERSION   (the staged version)
+//   src-tauri/binaries/node-<target-triple>.SHA256    (the pinned archive digest it came from)
 //
 // Usage:
 //   node scripts/ensure-bundled-node.cjs
@@ -33,7 +34,7 @@ const crypto = require('crypto');
 const { URL } = require('url');
 const { execFileSync, spawnSync } = require('child_process');
 const { createWriteStream } = require('fs');
-const { alreadyStaged, versionMetadataPath } = require('./node-bundle-metadata.cjs');
+const { alreadyStaged, digestMetadataPath, versionMetadataPath } = require('./node-bundle-metadata.cjs');
 
 const root = path.resolve(__dirname, '..');
 const DEFAULT_BINARIES_DIR = path.join(root, 'src-tauri', 'binaries');
@@ -415,7 +416,7 @@ async function stageBundledNode(options, io = defaultIo) {
   const outPath = outputBinaryPath(binariesDir, target, mapping.outExt);
   fs.mkdirSync(binariesDir, { recursive: true });
 
-  if (!force && alreadyStaged(outPath, binariesDir, target, version)) {
+  if (!force && alreadyStaged(outPath, binariesDir, target, version, pinned)) {
     const st = fs.statSync(outPath);
     log(
       `Bundled Node already staged: ${path.relative(root, outPath)} (${(st.size / (1024 * 1024)).toFixed(1)} MB, v${version})`,
@@ -493,6 +494,7 @@ async function stageBundledNode(options, io = defaultIo) {
   }
 
   fs.writeFileSync(versionMetadataPath(binariesDir, target), `${version}\n`, 'utf8');
+  fs.writeFileSync(digestMetadataPath(binariesDir, target), `${digest}\n`, 'utf8');
   fs.writeFileSync(
     path.join(binariesDir, `node-${target}.README.txt`),
     [

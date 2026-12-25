@@ -71,9 +71,10 @@ function harness(o = {}) {
 
 const staged = (options, suffix = '') => join(options.binariesDir, `node-${options.target}${suffix}`);
 
-function seedStaged(options, bytes = 'previously staged', version = VERSION) {
+function seedStaged(options, bytes = 'previously staged', version = VERSION, digest = PIN) {
   put(staged(options), bytes);
   writeFileSync(staged(options, '.VERSION'), `${version}\n`);
+  if (digest !== null) writeFileSync(staged(options, '.SHA256'), `${digest}\n`);
 }
 
 describe('stageBundledNode', () => {
@@ -89,6 +90,7 @@ describe('stageBundledNode', () => {
     );
     expect(readFileSync(staged(options))).toEqual(NODE_BINARY);
     expect(readFileSync(staged(options, '.VERSION'), 'utf8')).toBe(`${VERSION}\n`);
+    expect(readFileSync(staged(options, '.SHA256'), 'utf8')).toBe(`${PIN}\n`);
     const readme = readFileSync(staged(options, '.README.txt'), 'utf8');
     expect(readme).toContain(`Archive SHA-256: ${PIN}`);
     expect(readme).toContain('SHA-256 pinned in scripts/node-bundle-pins.json');
@@ -131,6 +133,7 @@ describe('stageBundledNode', () => {
     expect(io.extract).not.toHaveBeenCalled();
     expect(readFileSync(staged(options), 'utf8')).toBe('older node');
     expect(readFileSync(staged(options, '.VERSION'), 'utf8')).toBe('25.9.0\n');
+    expect(readFileSync(staged(options, '.SHA256'), 'utf8')).toBe(`${PIN}\n`);
   });
 
   it('refuses a substituted release whose SHASUMS256.txt was swapped to match, before downloading it', async () => {
@@ -166,6 +169,38 @@ describe('stageBundledNode', () => {
     expect(io.downloadText).not.toHaveBeenCalled();
     expect(io.downloadFile).not.toHaveBeenCalled();
     expect(readFileSync(staged(options), 'utf8')).toBe('previously staged');
+  });
+
+  it('verifies a binary again when it was staged before archive digests were recorded', async () => {
+    const { io, options } = harness();
+    seedStaged(options, 'staged under the old same-origin check', VERSION, null);
+
+    const result = await stage.stageBundledNode(options, io);
+
+    expect(result.skipped).toBe(false);
+    expect(io.downloadFile).toHaveBeenCalledOnce();
+    expect(readFileSync(staged(options))).toEqual(NODE_BINARY);
+    expect(readFileSync(staged(options, '.SHA256'), 'utf8')).toBe(`${PIN}\n`);
+  });
+
+  it('verifies a binary again when the pin is no longer the digest it was staged from', async () => {
+    const { io, options } = harness();
+    seedStaged(options, 'staged from an earlier pin', VERSION, sha256('an earlier archive'));
+
+    const result = await stage.stageBundledNode(options, io);
+
+    expect(result.skipped).toBe(false);
+    expect(io.downloadFile).toHaveBeenCalledOnce();
+    expect(readFileSync(staged(options))).toEqual(NODE_BINARY);
+    expect(readFileSync(staged(options, '.SHA256'), 'utf8')).toBe(`${PIN}\n`);
+  });
+
+  it('skips a stage recorded from the pin even when the pin is written in upper case', async () => {
+    const { io, options } = harness({ pins: { version: VERSION, sha256: { [LINUX_FILE]: PIN.toUpperCase() } } });
+    seedStaged(options);
+
+    await expect(stage.stageBundledNode(options, io)).resolves.toMatchObject({ skipped: true });
+    expect(io.downloadFile).not.toHaveBeenCalled();
   });
 
   it('downloads and verifies again with force even when the version is already staged', async () => {
