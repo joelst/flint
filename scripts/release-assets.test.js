@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -38,6 +39,15 @@ function temporaryDirectory() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-release-assets-'));
   cleanup.push(directory);
   return directory;
+}
+
+function symlinkFixture(target, link, context) {
+  try {
+    fs.symlinkSync(target, link, 'file');
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) context.skip(`Symlink fixtures unavailable (${error.code})`);
+    throw error;
+  }
 }
 
 // Produces minisign files in the same layout Tauri's signer writes.
@@ -718,6 +728,49 @@ describe('release verification command', () => {
       expect(run(release).failures).toEqual(['Flint_1.2.3_aarch64.dmg is not a regular file']);
     });
 
+    describe('an entry that is not a regular file, offline', () => {
+      // Each is a file the verifier would read next: the manifest, a signature and a signed installer.
+      const names = ['latest.json', 'Flint_1.2.3_x64_en-US.msi.sig', 'Flint_1.2.3_x64_en-US.msi'];
+
+      // What the link points at fails the next check, so a read through it would add a second failure.
+      for (const name of names) {
+        it(`does not read through a symlink named ${name}`, (context) => {
+          const release = buildRelease();
+          const entry = path.join(release.dir, name);
+          const target = path.join(release.root, 'elsewhere');
+          fs.writeFileSync(target, 'not what was published');
+          fs.rmSync(entry);
+          symlinkFixture(target, entry, context);
+          expect(run(release).failures).toEqual([`${name} is not a regular file`]);
+        });
+      }
+
+      // Opening a FIFO that has no writer blocks for good, so the verifier runs in a child that is killed after a
+      // timeout: a regression is then a failed assertion, not a test run that never ends.
+      describe.skipIf(process.platform === 'win32')('a FIFO', () => {
+        const verifier = path.join(path.dirname(fileURLToPath(import.meta.url)), 'verify-release-assets.cjs');
+        const program = `
+          const { verifyRelease } = require(${JSON.stringify(verifier)});
+          const log = { log() {}, error: (message) => console.error(message) };
+          const failures = verifyRelease(JSON.parse(process.argv[1]), log, { configRoot: process.argv[2] });
+          process.exit(failures.length === 0 ? 0 : 1);
+        `;
+
+        for (const name of names) {
+          it(`named ${name} is reported without being opened`, () => {
+            const release = buildRelease();
+            const entry = path.join(release.dir, name);
+            fs.rmSync(entry);
+            expect(spawnSync('mkfifo', [entry]).status).toBe(0);
+            const child = spawnSync(process.execPath, ['-e', program, JSON.stringify(release.options), release.root], { encoding: 'utf8', timeout: 15_000 });
+            expect(child.error).toBeUndefined();
+            expect(child.stderr).toBe(`✗ ${name} is not a regular file\n`);
+            expect(child.status).toBe(1);
+          });
+        }
+      });
+    });
+
     it('fails on a latest.json that is not JSON', () => {
       const release = buildRelease();
       fs.writeFileSync(path.join(release.dir, 'latest.json'), '{');
@@ -858,6 +911,29 @@ describe('release verification command', () => {
         expect(resolved).toEqual([['o/r', 'v1.2.3']]);
         expect(online.downloads).toHaveLength(8);
         expect(lines).toContain('✓ tag v1.2.3 does not exist yet; publishing creates it at the target of the draft');
+      });
+
+      // The download opens its destination for writing: a symlink there would be written through to whatever it
+      // names, and a FIFO would block the open, so only nothing or a regular file may be in the way.
+      it('does not download over a symlink that already holds an asset name', (context) => {
+        const online = onlineRelease();
+        const target = path.join(online.release.root, 'precious');
+        const destination = path.join(online.downloadDirectory, 'latest.json');
+        fs.writeFileSync(target, 'keep me');
+        symlinkFixture(target, destination, context);
+        expect(verify(online).failures).toEqual([`latest.json already exists in ${online.downloadDirectory} and is not a regular file`]);
+        expect(online.downloads).not.toContain(destination);
+        expect(fs.readFileSync(target, 'utf8')).toBe('keep me');
+      });
+
+      // The same holds for an expected name the release lacks: it is still read afterwards if something is there.
+      it('does not read a symlink that holds the name of an asset the release does not have', (context) => {
+        const online = onlineRelease();
+        online.releaseRecord.assets = online.releaseRecord.assets.filter((asset) => asset.name !== 'latest.json');
+        const target = path.join(online.release.root, 'elsewhere');
+        fs.writeFileSync(target, 'not what was published');
+        symlinkFixture(target, path.join(online.downloadDirectory, 'latest.json'), context);
+        expect(verify(online).failures).toEqual([`latest.json already exists in ${online.downloadDirectory} and is not a regular file`]);
       });
 
       it('accepts a draft whose existing tag already points at the built commit', () => {

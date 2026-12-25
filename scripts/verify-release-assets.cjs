@@ -12,7 +12,8 @@
  * Without --published the release must still be a draft; --commit is compared with its target commit and,
  * when the tag already exists, with the commit the tag points at, because publishing keeps an existing tag.
  * With --published, --commit is compared with the commit the tag points at. With --offline the release is
- * the directory given by --dir (no GitHub access, no upload digests). GitHub access
+ * the directory given by --dir (no GitHub access, no upload digests); a symlink, FIFO or directory in it is reported
+ * without being read, and one under the name of a release file is refused before a download. GitHub access
  * uses the `gh` CLI, so GH_TOKEN needs write access to see draft releases.
  */
 
@@ -176,12 +177,24 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
         if (!asset.regular) fail(`${asset.name} is not a regular file`);
         else if (asset.size === 0) fail(`${asset.name} is empty`);
       }
+      // Reading a FIFO or a device can block for good, and a symlink would be read as whatever it points at, so
+      // while any entry is not a regular file nothing else in the directory is opened.
+      if (listing.some((asset) => !asset.regular)) return results;
     } else {
       const release = github.findRelease(options.repo, options.tag);
       listing = release.assets;
+      const expectedNames = assets.expectedAssets(normalized, { windowsBundles: options.windowsBundles }).all;
+      // Every name a release can hold is opened for writing by the download and for reading after it, whether or not
+      // this release has it: a symlink would be followed and a FIFO would block, so only nothing or a regular file
+      // may already be there.
+      const blocked = expectedNames.filter((name) => {
+        const entry = fs.lstatSync(path.join(workDirectory, name), { throwIfNoEntry: false });
+        return entry && !entry.isFile();
+      });
+      for (const name of blocked) fail(`${name} already exists in ${workDirectory} and is not a regular file`);
+      if (blocked.length > 0) return results;
       // Only the files this release is meant to contain are downloaded, so an asset name taken from the
       // release is never used as a path; anything else is reported by the inventory check below.
-      const expectedNames = assets.expectedAssets(normalized, { windowsBundles: options.windowsBundles }).all;
       const actualDigests = {};
       const actualSizes = {};
       for (const asset of listing) {
