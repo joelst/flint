@@ -215,6 +215,9 @@ jobs:
       # tauri-action keeps the target of a draft that already exists, so a draft rebuilt at another commit
       # would still point at the old one and publishing it would tag the wrong commit. Both legs run this;
       # the second finds the target already corrected. A published release never reaches this step.
+      # The update repeats the tag name: GitHub detaches the tag from a draft updated with only a new target
+      # (it becomes untagged-<hash>), which neither this lookup nor the release action finds again, so a
+      # second draft would be created and the old one left behind. The reply is checked for that reason.
       - name: Point a reused draft at the built commit
         shell: bash
         env:
@@ -234,7 +237,12 @@ jobs:
               echo "Draft $id for $TAG already targets $COMMIT."
             else
               echo "Draft $id for $TAG targets $target; pointing it at $COMMIT."
-              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f target_commitish="$COMMIT" --silent
+              updated="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+                -f tag_name="$TAG" -f target_commitish="$COMMIT" --jq '"\(.tag_name) \(.target_commitish)"')"
+              if [ "$updated" != "$TAG $COMMIT" ]; then
+                echo "::error::Draft $id answered '$updated' after the update; expected '$TAG $COMMIT'."
+                exit 1
+              fi
             fi
           done <<< "$drafts"
 
