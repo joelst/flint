@@ -29,6 +29,8 @@ permissions:
 
 # One run per version at a time: a second run would replace the assets of a draft that has already been verified.
 # A tag push and a dispatch for the same version share a group; different versions do not wait for each other.
+# A started run is never cancelled, but only one run can wait: a newer request for the same version cancels the run
+# that is waiting (GitHub's default for a concurrency group), so ask again for the rebuild that is still wanted.
 concurrency:
   group: release-${{ github.event.inputs.version && format('v{0}', github.event.inputs.version) || github.ref_name }}
   cancel-in-progress: false
