@@ -133,9 +133,30 @@ permissions:
 
 This lets `tauri-action` create releases and upload installers + updater metadata, and lets `azure/login` request an OIDC token for Azure Trusted Signing. The `verify-release` job narrows its own token to `contents: write`, because only a token with write access can list a draft release.
 
-### Optional environment hardening
+### Release environment protection
 
-The release job already runs in the `release` environment, and the Azure federated credential's subject (`repo:joelst/flint:environment:release`) depends on it. **Settings → Environments → `release`** can add required reviewers. A deployment branch or tag policy limits which refs can reach the signing secrets, and it also blocks dry runs dispatched from a feature branch, so allow those branches or dispatch dry runs from the default branch.
+The release build jobs run in the `release` environment, and the Azure federated credential's subject (`repo:joelst/flint:environment:release`) depends on it, so whoever can start a job in that environment can sign as Flint. These settings keep that to the owner (**Settings → Environments → `release`** and **Settings → Rules → Rulesets**):
+
+| Setting | Value |
+|---|---|
+| Required reviewer | `joelst`. Each build job waits for approval before it starts. **Prevent self-review** is off because there is one maintainer: with it on and one reviewer, nobody could approve |
+| Allow administrators to bypass | Off, so approval is the only way a waiting job starts |
+| Deployment branches and tags | The `main` branch and `v*` tags. A job on any other ref fails within seconds with `… is not allowed to deploy to release due to environment protection rules` and receives no secret |
+| `release-tags` ruleset | Only a repository admin can create, move or delete a tag that matches `v*`, so a workflow token or another writer cannot create a tag the environment accepts |
+
+Each build job asks for its own approval. The builds run one after the other, so a run asks again when the first build finishes. Approve from the run page with **Review deployments**; an agent or script must not approve on the owner's behalf. **Pin the commit to build** and **Verify draft release** do not use the environment and never wait.
+
+The environment holds no secrets of its own. The updater key and the Azure IDs above are repository secrets, which every workflow in the repository can use if it names them; the environment's rules guard the Azure signing identity, not those values.
+
+To dry-run a change that is not on `main`, allow that one branch under **Deployment branches and tags** for the length of the test and delete the rule afterwards.
+
+Check the settings as a repository admin:
+
+```bash
+gh api repos/joelst/flint/environments/release --jq '{can_admins_bypass, protection_rules: [.protection_rules[].type]}'
+gh api repos/joelst/flint/environments/release/deployment-branch-policies --jq '.branch_policies[] | {name, type}'
+gh api repos/joelst/flint/rulesets --jq '.[] | {name, target, enforcement}'
+```
 
 ---
 
@@ -192,9 +213,9 @@ Pass `--published` to check a release after it is public. A published release mu
 
 ### Dry run (no tag)
 
-1. **Actions → Release → Run workflow**
+1. **Actions → Release → Run workflow**, using the workflow from `main`. The environment rejects any other branch (section 2).
 2. Enter a version with a numeric pre-release identifier, such as `1.2.3-1`, and set `channel` to `evaluation`. A non-numeric identifier such as `-rc1` builds NSIS only, because the WiX MSI bundler accepts only numeric pre-release identifiers, and skips the installed-MSI smoke below.
-3. Wait for both build jobs and **Verify draft release**; the draft then holds the installers, signatures and `latest.json`.
+3. Approve each build job when the run asks (**Review deployments**). Wait for both build jobs and **Verify draft release**; the draft then holds the installers, signatures and `latest.json`.
 4. Delete the draft. A dry run is never published.
 
 ### Full path with throwaway tag
@@ -238,7 +259,7 @@ updater/rollback; qualify those separately before publishing a stable release.
 3. Azure Trusted Signing secrets/variables present (Windows). Apple secrets are optional — without them the macOS build ships unsigned (see section 1 for user install instructions).
 4. Green CI on the release branch / PR to `main`.
 5. After a change to the pipeline, signing or the runtime, dry-run an evaluation candidate first (section 4).
-6. Tag `vX.Y.Z` on the merged commit and push it → release workflow → a **draft** that **Verify draft release** has passed. Cut real releases tag-first: publishing a draft built from a dispatch run creates the tag, and the tag-push run then stops at the published-release refusal.
+6. Tag `vX.Y.Z` on the merged commit and push it as a repository admin (the `release-tags` ruleset allows no one else) → release workflow, approving each build job when it asks → a **draft** that **Verify draft release** has passed. Cut real releases tag-first: publishing a draft built from a dispatch run creates the tag, and the tag-push run then stops at the published-release refusal.
 7. Qualify what the workflow does not test (the end of section 4) before publishing a stable release.
 8. Publish the draft as the **latest full release** — leave "Set as a pre-release" unchecked,
    or the updater will not see it (see section 3).
@@ -253,8 +274,11 @@ Versioning details: [DEVELOPMENT.md](./DEVELOPMENT.md#versioning--changesets).
 | Problem | Likely cause | Fix |
 |---|---|---|
 | Cannot create release | Missing `contents: write` | Permissions block + repo Actions settings |
+| A build job fails within seconds with `… is not allowed to deploy to release due to environment protection rules` | The run's ref is neither `main` nor a `v*` tag, the only refs the environment accepts (section 2) | Dispatch from `main`; to build another ref, set `checkout_ref` to it. For a branch test, allow that one branch for the length of the test |
+| The run stays **Waiting** and a build job has not started | The job is waiting for the required reviewer (section 2) | Open the run and choose **Review deployments**. The second build asks again when the first finishes |
+| Pushing or deleting a `v*` tag is rejected with `GH013: Repository rule violations found` | The `release-tags` ruleset lets only a repository admin create, move or delete such a tag | Push as the owner; delete a tag pushed by mistake the same way |
 | The version step fails with "A stable build needs version files that already say X" | A stable version was tagged or dispatched on a commit whose version files still carry an older version (the Version Packages pull request is not merged there) | Merge the Version Packages pull request and build the merge commit. For a trial build use an evaluation version such as `X-1`, which stamps its version at build time |
-| **Verify draft release** is skipped or cancelled | A build job failed or never got a runner (the macOS runner pool can be unavailable), so the draft may hold only one platform | **Re-run failed jobs** of the latest run for that version (re-running an older run after a newer one moved the draft empties it, so re-run that older run in full); the draft is not published, so the refusal lets it through. Do not publish until **Verify draft release** is green |
+| **Verify draft release** is skipped or cancelled | A build job failed or never got a runner (the macOS runner pool can be unavailable), so the draft may hold only one platform | **Re-run failed jobs** of the latest run for that version and approve each re-run build job when it asks (re-running an older run after a newer one moved the draft empties it, so re-run that older run in full); the draft is not published, so the refusal lets it through. Do not publish until **Verify draft release** is green |
 | **Verify draft release** fails | The first `✗` line names the problem: a missing or unexpected asset, a digest that differs from the upload or is missing, a tag that already points at another commit, a `latest.json` entry that is wrong, a signature the key in the app rejects, or a changed updater key | Fix the cause and re-run the build jobs; delete the draft if it cannot be repaired. For a tag that already points at another commit, build the commit the tag names (`checkout_ref` = the tag) or delete the tag if it was never released. A failed check means the draft must not be published |
 | Windows signing fails before build upload | Azure secrets/variables missing, OIDC not federated, or signer role missing | Verify Azure GitHub OIDC setup and `Artifact Signing Certificate Profile Signer` on the certificate profile |
 | Local Windows build fails with only `failed to run pwsh` | Tauri swallows the signCommand output; the real error is in `src-tauri/target/flint-signing.log`. A 403 during "Submitting digest" means the *local* Azure identity (whatever `DefaultAzureCredential` resolves — usually `az login`) lacks the signer role, which CI's federated identity has but your user does not | Assign `Artifact Signing Certificate Profile Signer` to your user, scoped to the Trusted Signing account; allow a minute for RBAC propagation. To see signtool's real output, run `scripts/Invoke-AzureTrustedSigning.ps1 -FilePath <copy of any exe>` directly with the three `AZURE_TRUSTED_SIGNING_*` env vars set |
