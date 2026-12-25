@@ -166,7 +166,16 @@ function verifyRelease(options, log = console, { configRoot = root, readPrevious
   try {
     let listing;
     if (options.offline) {
-      listing = fs.readdirSync(workDirectory).map((name) => ({ name, size: fs.statSync(path.join(workDirectory, name)).size }));
+      listing = fs.readdirSync(workDirectory).map((name) => {
+        const stat = fs.lstatSync(path.join(workDirectory, name));
+        return { name, size: stat.size, regular: stat.isFile() };
+      });
+      // Online, the release record rejects an empty asset. A local directory has no record, and the DMG
+      // carries no signature that would fail on an empty file, so the files are checked here.
+      for (const asset of listing) {
+        if (!asset.regular) fail(`${asset.name} is not a regular file`);
+        else if (asset.size === 0) fail(`${asset.name} is empty`);
+      }
     } else {
       const release = github.findRelease(options.repo, options.tag);
       listing = release.assets;

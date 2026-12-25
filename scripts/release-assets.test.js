@@ -526,6 +526,17 @@ describe('release verification command', () => {
       ]);
     });
 
+    it('fails on an empty file or a directory in place of an asset, offline', () => {
+      const release = buildRelease();
+      const dmg = path.join(release.dir, 'Flint_1.2.3_aarch64.dmg');
+      expect(run(release)).toEqual({ failures: [], errors: [] });
+      fs.writeFileSync(dmg, '');
+      expect(run(release).failures).toEqual(['Flint_1.2.3_aarch64.dmg is empty']);
+      fs.rmSync(dmg);
+      fs.mkdirSync(dmg);
+      expect(run(release).failures).toEqual(['Flint_1.2.3_aarch64.dmg is not a regular file']);
+    });
+
     it('fails on a latest.json that is not JSON', () => {
       const release = buildRelease();
       fs.writeFileSync(path.join(release.dir, 'latest.json'), '{');
