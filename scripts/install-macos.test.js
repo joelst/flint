@@ -47,6 +47,19 @@ const toForward = (p) => p.replace(/\\/g, '/');
 const toPosix = (p) =>
   process.platform === 'win32' ? toForward(p).replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`) : p;
 
+// chmod cannot make a directory unwritable on Windows, or for root, so ask the same bash.
+const canMakeDirUnwritable = (() => {
+  if (!bash) return false;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flint-install-probe-'));
+  try {
+    fs.chmodSync(dir, 0o555);
+    return spawnSync(bash, ['-c', '[ -w "$1" ]', '_', toPosix(dir)]).status === 1;
+  } finally {
+    fs.chmodSync(dir, 0o755);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+})();
+
 const STUBS = {
   uname: `#!/bin/sh
 case "$1" in
@@ -239,7 +252,15 @@ function listFiles(dir, prefix = '') {
     .sort();
 }
 
-async function install({ fixtures = {}, args = [], env = {}, existing = false, missingDest = false, script = scriptText } = {}) {
+async function install({
+  fixtures = {},
+  args = [],
+  env = {},
+  existing = false,
+  missingDest = false,
+  readOnlyDest = false,
+  script = scriptText,
+} = {}) {
   const root = path.join(base, `case-${caseCount++}`);
   const dirs = Object.fromEntries(['fixtures', 'dest', 'tmp', 'home'].map((name) => [name, path.join(root, name)]));
   for (const dir of Object.values(dirs)) fs.mkdirSync(dir, { recursive: true });
@@ -253,6 +274,7 @@ async function install({ fixtures = {}, args = [], env = {}, existing = false, m
     fs.mkdirSync(path.join(dirs.dest, 'Other.app'));
     fs.writeFileSync(path.join(dirs.dest, 'Other.app', 'keep.txt'), 'keep\n');
   }
+  if (readOnlyDest) fs.chmodSync(dirs.dest, 0o555);
   const log = path.join(root, 'stub.log');
   const result = await runBash(['-s', '--', ...args], {
     cwd: root,
@@ -274,6 +296,7 @@ async function install({ fixtures = {}, args = [], env = {}, existing = false, m
       ...env,
     },
   });
+  if (readOnlyDest) fs.chmodSync(dirs.dest, 0o755);
   return { ...result, ...parseLog(log), dest: dirs.dest, tmp: dirs.tmp, posixDest: toPosix(dirs.dest) };
 }
 
@@ -381,6 +404,47 @@ suite(`install-macos.sh${bash ? '' : ' (skipped: no bash found; install Git for 
     expect(run.urls).toEqual([apiTag('v9.9.9')]);
   });
 
+  it.each([
+    ['a space', 'v9.9.9 x'],
+    ['a slash', 'v9/9'],
+    ['shell syntax', 'v9$(id)'],
+    ['a quote', "v9'9"],
+  ])('refuses a release whose tag name holds %s', async (_label, tag) => {
+    const run = await install({ fixtures: stable({ tag }) });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('GitHub returned a release without a usable tag name.');
+    expect(run.urls).toEqual([API_LATEST]);
+    expect(listFiles(run.dest)).toEqual([]);
+  });
+
+  it.each([
+    ['a line feed', '\n'],
+    ['a carriage return', '\r'],
+    ['an escape', '\u001b'],
+    ['a delete', '\u007f'],
+  ])('treats a download URL holding %s as missing, so it cannot carry a second field', async (_label, control) => {
+    const tag = 'v9.9.9';
+    const downloadUrl = `${assetUrl(tag)}${control}sha256:${archive.sha256}`;
+    const run = await install({
+      fixtures: { [API_LATEST]: releaseJson({ tag, omitDigest: true, downloadUrl }), [assetUrl(tag)]: archive.bytes },
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('has no macOS Apple Silicon (aarch64) .app.tar.gz asset');
+    expect(run.urls).toEqual([API_LATEST]);
+    expect(listFiles(run.dest)).toEqual([]);
+  });
+
+  it('treats a tag name holding a line feed as missing, so it cannot carry the other fields', async () => {
+    const tag = 'v9.9.9';
+    const forged = [tag, 'false', 'false', 'Flint_aarch64.app.tar.gz', assetUrl(tag), `sha256:${archive.sha256}`].join('\n');
+    const release = { ...releaseJson({ tag, prerelease: true, withAsset: false }), tag_name: forged };
+    const run = await install({ fixtures: { [API_LATEST]: release, [assetUrl(tag)]: archive.bytes } });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('GitHub returned a release without a usable tag name.');
+    expect(run.urls).toEqual([API_LATEST]);
+    expect(listFiles(run.dest)).toEqual([]);
+  });
+
   it('installs when the digest matches, replacing Flint.app and leaving other apps alone', async () => {
     const run = await install({ existing: true, fixtures: stable() });
     expect(run.status, run.stderr).toBe(0);
@@ -474,6 +538,13 @@ suite(`install-macos.sh${bash ? '' : ' (skipped: no bash found; install Git for 
     expect(run.stderr).toContain(message);
     expect(run.calls).toEqual([]);
     expect(listFiles(run.dest)).toEqual([]);
+  });
+
+  it.skipIf(!canMakeDirUnwritable)('refuses an install directory it cannot write to before any request', async () => {
+    const run = await install({ readOnlyDest: true, fixtures: stable() });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain('is not a writable directory');
+    expect(run.calls).toEqual([]);
   });
 
   it('refuses an install directory that does not exist before any request', async () => {
