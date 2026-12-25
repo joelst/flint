@@ -34,10 +34,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Resolves checkout_ref once, so both builds and the verification use one commit even if a tag or branch moves
+  # while the run is going. Re-running failed jobs keeps this job's result; re-running all jobs resolves it again.
+  resolve:
+    name: Pin the commit to build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.checkout.outputs.commit }}
+    steps:
+      - name: Resolve the release source
+        id: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.checkout_ref }}
+          persist-credentials: false
+
   release:
+    needs: resolve
     environment: release
     strategy:
       fail-fast: false
+      # One platform at a time. Each build may empty a reused draft before pointing it at the commit, and that must
+      # not overlap the other build's upload.
+      max-parallel: 1
       matrix:
         include:
           - os: windows-latest
@@ -47,19 +69,15 @@ jobs:
             target: aarch64-apple-darwin
             bundles: dmg,app
     runs-on: ${{ matrix.os }}
-    # Both legs build the same commit: an empty ref pins each checkout to the commit that started the run,
-    # and a re-run of one leg keeps it. Give checkout_ref as a tag or full SHA; a branch can move between legs.
     outputs:
       version: ${{ steps.version.outputs.version }}
       channel: ${{ steps.version.outputs.channel }}
       win_bundles: ${{ steps.version.outputs.win_bundles }}
-      commit: ${{ steps.checkout.outputs.commit }}
     steps:
       - name: Check out the release source
-        id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.checkout_ref }}
+          ref: ${{ needs.resolve.outputs.commit }}
           persist-credentials: false
 
       - name: Validate release inputs
@@ -213,8 +231,9 @@ jobs:
           esac
 
       # tauri-action keeps the target of a draft that already exists, so a draft rebuilt at another commit
-      # would still point at the old one and publishing it would tag the wrong commit. Both legs run this;
-      # the second finds the target already corrected. A published release never reaches this step.
+      # would still point at the old one and publishing it would tag the wrong commit. Both builds run this, one
+      # after the other, so the second finds the target already corrected and cannot empty what the first uploaded.
+      # A published release never reaches this step.
       # The release action replaces assets only by name, and neither a signature nor an upload digest says
       # which commit a file came from. A leg that does not rebuild a file (the rerun of one failed platform,
       # say) would leave the other commit's copy in a draft that now claims this commit and still pass
@@ -229,7 +248,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: v${{ steps.version.outputs.version }}
-          COMMIT: ${{ steps.checkout.outputs.commit }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           set -euo pipefail
           drafts="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -361,7 +380,7 @@ jobs:
           AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME: ${{ vars.AZURE_TRUSTED_SIGNING_CERTIFICATE_PROFILE_NAME }}
         with:
           tagName: v${{ steps.version.outputs.version }}
-          releaseCommitish: ${{ steps.checkout.outputs.commit }}
+          releaseCommitish: ${{ needs.resolve.outputs.commit }}
           releaseName: "Flint v${{ steps.version.outputs.version }}"
           releaseBody: "See CHANGELOG for details."
           releaseDraft: true
@@ -445,7 +464,7 @@ jobs:
   # contents: write, which is why the permission is not contents: read.
   verify-release:
     name: Verify draft release
-    needs: release
+    needs: [resolve, release]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -454,7 +473,7 @@ jobs:
       - name: Check out the built commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.release.outputs.commit }}
+          ref: ${{ needs.resolve.outputs.commit }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -470,7 +489,7 @@ jobs:
           VERSION: ${{ needs.release.outputs.version }}
           CHANNEL: ${{ needs.release.outputs.channel }}
           WIN_BUNDLES: ${{ needs.release.outputs.win_bundles }}
-          COMMIT: ${{ needs.release.outputs.commit }}
+          COMMIT: ${{ needs.resolve.outputs.commit }}
         run: |
           if [ ! -f scripts/verify-release-assets.cjs ]; then
             echo "::error::Commit $COMMIT predates scripts/verify-release-assets.cjs. Verify the draft from a newer checkout with: node scripts/verify-release-assets.cjs --tag v$VERSION --channel $CHANNEL --commit $COMMIT"
