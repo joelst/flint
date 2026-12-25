@@ -242,6 +242,8 @@ jobs:
       # verification, so a draft built for another commit is emptied before it is moved; the verify job
       # then fails until both legs have uploaded again. The assets go first so that a failure part-way
       # leaves the old target, and the next attempt empties the draft again instead of finding it moved.
+      # A draft that already targets this commit keeps its files and nothing says which run uploaded one, so a job
+      # re-run in an older run keeps what a newer run uploaded, smoke-test failures included (docs/RELEASE.md, section 4).
       # The update repeats the tag name: GitHub detaches the tag from a draft updated with only a new target
       # (it becomes untagged-<hash>), which neither this lookup nor the release action finds again, so a
       # second draft would be created and the old one left behind. The reply is checked for that reason.

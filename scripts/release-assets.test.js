@@ -252,6 +252,24 @@ describe('the published v0.10.0 release', () => {
     expect(checkUpdaterManifest(changed, context)).toEqual([]);
   });
 
+  it.each([
+    ['the same value', '0.10.0'],
+    ['another value', '0.9.2'],
+    ['null', null],
+    ['a number', 7],
+  ])('fails when name sits beside version with %s, which Tauri reads as one field twice', (_name, value) => {
+    const changed = manifest();
+    changed.name = value;
+    expect(checkUpdaterManifest(changed, context)).toEqual(['latest.json has both version and name; Tauri reads them as one field and rejects the duplicate']);
+  });
+
+  it('reports only the missing version when name stands alone, since Tauri would take the name as the version', () => {
+    const changed = manifest();
+    delete changed.version;
+    changed.name = '0.10.0';
+    expect(checkUpdaterManifest(changed, context)).toEqual(['latest.json version is undefined; expected 0.10.0']);
+  });
+
   it('fails when a signature file was never published', () => {
     const missing = { ...signatureTexts };
     delete missing['Flint_0.10.0_x64-setup.exe'];

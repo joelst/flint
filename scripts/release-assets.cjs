@@ -213,16 +213,20 @@ function platformsFor(updaterAssets) {
 }
 
 /**
- * Checks `latest.json` against the release: version, publication date, the types Tauri reads for the
- * optional notes, url and signature fields, platform keys, that every url is
- * this release's download url for an updater asset, and that each embedded signature
- * is exactly the published `.sig` file for that asset and names the same file and
- * version in its signed trusted comment.
+ * Checks `latest.json` against the release: version (with no `name` key beside it, which Tauri reads as the same
+ * field twice), publication date, the types Tauri reads for the optional notes, url and signature fields, platform
+ * keys, that every url is this release's download url for an updater asset, and that each embedded signature is
+ * exactly the published `.sig` file for that asset and names the same file and version in its signed trusted comment.
  */
 function checkUpdaterManifest(manifest, { repo, tag, version, updaterAssets, signatureTexts }) {
   const problems = [];
   if (!manifest || typeof manifest !== 'object') return ['latest.json is not a JSON object'];
   if (manifest.version !== version) problems.push(`latest.json version is ${manifest.version}; expected ${version}`);
+  // Tauri parses the body into a serde_json::Value first, so a key repeated in the text collapses the way JSON.parse
+  // does, and then maps it onto a struct where `name` is an alias of `version`: both keys together are a duplicate field.
+  if (Object.hasOwn(manifest, 'version') && Object.hasOwn(manifest, 'name')) {
+    problems.push('latest.json has both version and name; Tauri reads them as one field and rejects the duplicate');
+  }
   if (!isRfc3339Timestamp(manifest.pub_date)) {
     problems.push('latest.json pub_date is missing or not an RFC 3339 timestamp with a time zone');
   }
