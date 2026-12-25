@@ -1161,6 +1161,9 @@ describe('hostile page bodies', () => {
   add('"<title>" repeated, a title that never closes', repeated('<title>'), '');
   add('"<img" repeated', repeated('<img'));
   add('"<img " repeated', repeated('<img '));
+  // The helper normalizes every image URL before it compares hosts, and a /\.+$/ pattern restarts
+  // at every dot of a run, so the time grows with the square of the host.
+  add('an image whose host is a run of dots', `<img src="https://${'.'.repeat(100_000)}x/">`, '');
   add('"a<b " repeated', repeated('a<b '));
   add(
     'closed script elements, then "<script" repeated',
@@ -1411,6 +1414,13 @@ describe('hostile search bodies', () => {
       expect(fastestOf(timer.run, timer.now)).toEqual({ result: 2, elapsed: 800 });
       expect(timer.calls()).toBe(2);
     });
+  });
+
+  it('drops a result link whose host is a run of dots, in well under a second, and keeps the results beside it', () => {
+    const host = '.'.repeat(100_000);
+    const { results, elapsed } = timedDecode(`${PAGE}${OPEN}<a class="result__a" href="https://${host}x/">t</a></div>`);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(results).toEqual(pageResults);
   });
 
   it.each(rows)('decodes %s in well under a second, alone and beside a results page', (_label, html, own) => {
