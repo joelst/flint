@@ -161,6 +161,7 @@
     readPersistedTheme,
     mayEnableAutosave,
   } from "$lib/chat-persistence";
+  import { captureLegacyThread, writeSettingsBlob, writeThemeToBlob } from "$lib/persist-gate";
   import {
     ARCHIVE_KEY,
     openConversationArchive,
@@ -3631,8 +3632,8 @@
   /**
    * The pre-v2 global thread exactly as found on disk, or undefined if there was none.
    *
-   * Preserved verbatim so `persistChat` can rewrite its key without destroying it. See the
-   * payload in `persistChat` for why it is neither dropped nor kept up to date.
+   * Preserved verbatim so `persistChat` can rewrite its key without destroying it. See
+   * `writeSettingsBlob` for why it is neither dropped nor kept up to date.
    */
   let legacyThreadAtLaunch: unknown = undefined;
 
@@ -3654,23 +3655,21 @@
   }
 
   function persistChat() {
-    // Every writer must honour this, not just the autosave effect: several call sites invoke
-    // persistChat() directly, and any of them could otherwise replace a blob we failed to read
-    // or failed to back up.
-    if (!hydrated) return;
+    // Every writer must honour the hydration gate, not just the autosave effect: several call
+    // sites invoke persistChat() directly, and any of them could otherwise replace a blob we
+    // failed to read or failed to back up. writeSettingsBlob() enforces it.
     try {
-      localStorage.setItem(
+      // legacyThreadAtLaunch is the pre-v2 thread frozen at launch, not the live one; see
+      // writeSettingsBlob() for why it is neither dropped nor kept up to date.
+      const written = writeSettingsBlob(
+        () => localStorage,
         PERSIST_KEY,
-        JSON.stringify({
+        hydrated,
+        legacyThreadAtLaunch,
+        () => ({
           selectedModelAlias,
           selectedSTTModelAlias,
           selectedAccelerationPreference,
-          // Frozen at launch rather than tracking the live thread. Conversations now live in the
-          // v2 archive, so writing the thread here too would double every message against a ~5MB
-          // localStorage budget. Rewriting the key without it would be worse: it is the only
-          // remaining copy of the pre-v2 thread, kept both for rollback and as the migration
-          // source if the archive commit failed. So it is preserved exactly and never extended.
-          chatMessages: legacyThreadAtLaunch,
           // The baseline, not the values the loaded conversation happens to be using. Writing
           // the effective values here would republish one chat's model and persona as the
           // setting every conversation without an override inherits. The key names are
@@ -3697,7 +3696,7 @@
       );
       // Persist immediately so a failure is not sticky. Assigning the same value is a no-op in
       // Svelte 5, and not *reading* persistError keeps it out of the effect's dependencies.
-      persistError = null;
+      if (written) persistError = null;
     } catch (e: any) {
       persistError = `Settings and chat history could not be saved: ${e?.message || e}`;
       appendAppLog(`Persist failed: ${e?.message || e}`, 'error');
@@ -3772,7 +3771,7 @@
         // next save would write the legacy messages over a real conversation's history.
         // It is captured instead, so rewriting this key cannot destroy it.
         // Settings below are still restored: they are app-level and were never per-conversation.
-        if (data.chatMessages !== undefined) legacyThreadAtLaunch = data.chatMessages;
+        legacyThreadAtLaunch = captureLegacyThread(legacyThreadAtLaunch, data);
         // The baseline every conversation without an override resolves against, and the seed
         // for the live values until a conversation is loaded over them.
         appSettingDefaults = readAppSettingDefaults(data, DEFAULT_APP_SETTINGS);
@@ -4300,12 +4299,8 @@ updateStateFromSdk();
     document.documentElement.setAttribute('data-theme', theme);
     // Persist immediately — but never before hydration, or this read-modify-write would
     // create/alter the persisted blob ahead of restoreChat().
-    if (!hydrated) return;
     try {
-      const existing = JSON.parse(localStorage.getItem(PERSIST_KEY) || '{}');
-      if (!existing || typeof existing !== 'object' || Array.isArray(existing)) return;
-      existing.theme = theme;
-      localStorage.setItem(PERSIST_KEY, JSON.stringify(existing));
+      writeThemeToBlob(() => localStorage, PERSIST_KEY, hydrated, theme);
     } catch {}
   });
 
@@ -6427,7 +6422,9 @@ updateStateFromSdk();
     // Order matters: loadConversations() opens the archive and installs the active
     // conversation's thread, so it must run before restoreChat(), which restores only app-level
     // settings and must not touch the thread it just loaded.
-    let mayPersist = true;
+    // False until restoreChat() has returned its verdict: if loadConversations() throws first, the
+    // stored settings were never read, and the next autosave would replace them with defaults.
+    let mayPersist = false;
     try {
       loadConversations();
       mayPersist = restoreChat();
