@@ -169,7 +169,9 @@ Unsigned builds. Prefer:
 curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash
 ```
 
-or `xattr -cr /Applications/Flint.app` after a browser DMG install. Signing Flint.app does not un-quarantine the SDK's ad-hoc dylib.
+The script installs the latest stable release into `/Applications` (`FLINT_INSTALL_DIR` overrides it); it installs a prerelease or another release only with `--version <tag>` or `FLINT_VERSION=<tag>`. It installs nothing unless the download's SHA-256 matches the `digest` GitHub publishes for the release asset. It does not verify the minisign updater signature, it runs from the `main` branch, and authenticity rests on who can publish releases to `joelst/flint`. Set `GITHUB_TOKEN` (sent with API requests only) on shared hosts to avoid GitHub's anonymous rate limit. To read the script before it runs, download it and run it from disk: [USER_GUIDE.md](./USER_GUIDE.md#macos-gatekeeper-installation-unsigned-builds).
+
+After a browser DMG install, `xattr -cr /Applications/Flint.app` clears the quarantine instead. Signing Flint.app does not un-quarantine the SDK's ad-hoc dylib.
 
 ## Packaged runtime smoke
 

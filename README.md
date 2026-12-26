@@ -185,6 +185,8 @@ below retain an older Verified badge.
      curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash
      ```
 
+     The script installs the latest stable release (a prerelease only when you name its tag) and installs nothing unless the download's SHA-256 matches the digest GitHub publishes for that release asset. It does not check the updater's minisign signature, and the one-liner runs the script from the `main` branch. To read it before it runs, see [macOS installation](./docs/USER_GUIDE.md#macos-gatekeeper-installation-unsigned-builds).
+
      (Already installed the DMG? `xattr -cr /Applications/Flint.app` fixes it.)
 2. Open Flint (release installers include a bundled Node for the sidecar).  
 3. Download a small starter model, then open **Playground**.  

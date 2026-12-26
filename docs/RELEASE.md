@@ -63,11 +63,13 @@ Any app downloaded through a browser gets a quarantine attribute. Unless it is s
 
 Flint currently ships **unsigned** macOS builds and works around quarantine instead:
 
-- **Recommended install path** — `scripts/install-macos.sh` fetches the latest release with `curl`, which never applies the quarantine attribute, so the app runs with no Gatekeeper interaction at all:
+- **Recommended install path** — `scripts/install-macos.sh` fetches the latest stable release with `curl`, which never applies the quarantine attribute, so the app runs with no Gatekeeper interaction at all:
 
   ```bash
   curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash
   ```
+
+  The script reads GitHub's `releases/latest`, so a draft or prerelease is never its default (a prerelease installs only when named with `--version <tag>` or `FLINT_VERSION=<tag>`), and publishing a full release changes what the one-liner installs. It installs the release's `Flint_aarch64.app.tar.gz` only when that file's SHA-256 equals the `digest` GitHub publishes for the asset; a release whose asset has no published digest installs nothing. It does not verify the minisign `.sig` the in-app updater checks, so authenticity rests on who can publish releases to the repository. Users who want to read it first can download it and run it from disk ([USER_GUIDE.md](./USER_GUIDE.md#macos-gatekeeper-installation-unsigned-builds)).
 
 - **Manual DMG install** — after dragging Flint to Applications, clear the quarantine attribute (the "damaged" dialog offers no "Open Anyway" path for unsigned apps, so right-click → Open does not help):
 
