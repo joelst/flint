@@ -50,7 +50,7 @@ function setCargoPackageVersion(text, version) {
 /** The app is a path package, so its lock entry has no `source` line; a registry crate of the same name does. */
 function cargoLockEntry(name) {
   return new RegExp(
-    `(^\\[\\[package\\]\\]\\r?\\nname = "${escapeRegExp(name)}"\\r?\\nversion = ")([^"]*)(")(?!\\r?\\nsource = )`,
+    `(^\\[\\[package\\]\\]\\r?\\nname = "${escapeRegExp(name)}"\\r?\\nversion = ")([^"\\r\\n]*)(")(?!\\r?\\nsource = )`,
     'm',
   );
 }

@@ -257,6 +257,12 @@ describe('syncVersions', () => {
   it.each([
     ['Cargo.toml without a package version', 'src-tauri/Cargo.toml', '[package]\nname = "flint"\n', /\[package\] name and version in src-tauri\/Cargo\.toml/],
     ['Cargo.lock without the app', 'src-tauri/Cargo.lock', 'version = 4\n', /Could not find the flint package in src-tauri\/Cargo\.lock/],
+    [
+      'Cargo.lock with an unterminated app version',
+      'src-tauri/Cargo.lock',
+      cargoLock('0.11.0').replace('version = "0.11.0"', 'version = "0.11.0'),
+      /Could not find the flint package in src-tauri\/Cargo\.lock/,
+    ],
     ['an unreadable package-lock.json', 'package-lock.json', '{ not json', /JSON/],
   ])('writes nothing when it cannot update %s', (_label, relative, text, message) => {
     const root = writeTree({ package: '0.12.0', tauri: '0.11.0', cargo: '0.11.0', cargoLock: '0.11.0', packageLock: '0.10.1' });
