@@ -191,6 +191,11 @@ describe('shouldBufferBody', () => {
     expect(shouldBufferBody({ ...base, contentLength: 999, maxBytes: 500 })).toBe(false);
   });
 
+  it('accepts a body declared exactly at the cap and refuses one byte more', () => {
+    expect(shouldBufferBody({ ...base, contentLength: 500, maxBytes: 500 })).toBe(true);
+    expect(shouldBufferBody({ ...base, contentLength: 501, maxBytes: 500 })).toBe(false);
+  });
+
   it('allows an undeclared length', () => {
     expect(shouldBufferBody({ ...base, contentLength: null })).toBe(true);
   });
