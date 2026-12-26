@@ -136,9 +136,10 @@ describe('recipes that open or reach the endpoint', () => {
     const limitations = (recipe('open-webui').limitations ?? []).join(' ');
     expect(limitations).toMatch(/first account that registers its administrator/);
     expect(limitations).toMatch(/keeps its data, including the administrator account, in the open-webui volume/);
-    // What Docker Desktop does with a loopback-only service is not confirmed, and the text says so.
-    expect(limitations).toMatch(/Docker Desktop.*has not confirmed that a loopback-only Flint answers it/);
+    // The gateway refuses a non-loopback Host on a loopback bind, so the text states that outcome.
+    expect(limitations).toMatch(/loopback bind does not serve a request addressed to that name: it answers 421 Misdirected Request/);
     expect(limitations).toMatch(/Linux Docker Engine.*loopback-only service does not answer/);
+    expect(limitations).toMatch(/only for a request from this computer addressed by a loopback name/);
     expect(limitations).toMatch(/widen the bind in Settings → Network.*no authentication/);
   });
 

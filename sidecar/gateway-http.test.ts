@@ -13,6 +13,9 @@ import {
   rewriteStatusEndpoints,
   formatPublicEndpoint,
   isLoopbackAddress,
+  isLoopbackBindAddress,
+  isLoopbackHostHeader,
+  requestHostsAreLoopback,
 } from './gateway-http.js';
 import { buildModelIndex, resolveModelId, stripVersion } from './model-registry.js';
 
@@ -309,6 +312,75 @@ describe('isLoopbackAddress', () => {
   it('rejects LAN addresses', () => {
     expect(isLoopbackAddress('192.168.1.20')).toBe(false);
     expect(isLoopbackAddress(undefined)).toBe(false);
+  });
+});
+
+describe('isLoopbackHostHeader', () => {
+  it.each([
+    '127.0.0.1', '127.0.0.1:5272', '127.0.0.0', '127.255.255.254:1',
+    'localhost', 'LOCALHOST', 'LocalHost:5272',
+    'app.localhost', 'API.Localhost:3000', 'a-b.c1.localhost',
+    '[::1]', '[::1]:5272',
+  ])('accepts %j', (value) => {
+    expect(isLoopbackHostHeader(value)).toBe(true);
+  });
+
+  it.each([
+    '', 'evil.example', 'evil.example:5272',
+    '127.0.0.1.evil.example', 'localhost.evil.example', 'LOCALHOST.EVIL.EXAMPLE', 'notlocalhost',
+    '.localhost', 'a..localhost', '-a.localhost', 'a-.localhost',
+    'user@127.0.0.1', '127.0.0.1@evil.example', 'user:pass@localhost',
+    'localhost.', '127.0.0.1.', '127.1', '127.0.0.1.1', '127.000.000.001', '127.0.0.256',
+    '128.0.0.1', '10.0.0.1', '0.0.0.0', '2130706433', '0x7f.0.0.1',
+    '::1', '[::2]', '[::1', '::1]', '[::1]x', '[0:0:0:0:0:0:0:1]', '[::ffff:127.0.0.1]',
+    'localhost:80:80', 'localhost:abc', 'localhost:123456',
+    ' localhost', 'localhost ', 'local host', 'localhost/', 'localhost\\evil', 'localhost?x', 'localhost#x', 'localhost%2e',
+  ])('rejects %j', (value) => {
+    expect(isLoopbackHostHeader(value)).toBe(false);
+  });
+
+  it('rejects a value that is not a string', () => {
+    for (const value of [undefined, null, 5, ['localhost'], {}]) {
+      expect(isLoopbackHostHeader(value as any)).toBe(false);
+    }
+  });
+});
+
+describe('requestHostsAreLoopback', () => {
+  it('accepts a loopback Host line whatever the case of the header name', () => {
+    expect(requestHostsAreLoopback(['Accept', '*/*', 'hOsT', 'LOCALHOST:5272'])).toBe(true);
+  });
+
+  it('requires a Host line, ignoring headers that only mention a host', () => {
+    expect(requestHostsAreLoopback([])).toBe(false);
+    expect(requestHostsAreLoopback(undefined)).toBe(false);
+    expect(requestHostsAreLoopback(['X-Forwarded-Host', 'localhost'])).toBe(false);
+    expect(requestHostsAreLoopback(['X-Forwarded-Host', 'evil.example', 'Host', '127.0.0.1'])).toBe(true);
+  });
+
+  it('refuses an empty Host and any Host line that is not loopback', () => {
+    expect(requestHostsAreLoopback(['Host', ''])).toBe(false);
+    expect(requestHostsAreLoopback(['Host', 'localhost', 'Host', 'evil.example'])).toBe(false);
+    expect(requestHostsAreLoopback(['Host', 'evil.example', 'host', 'localhost'])).toBe(false);
+  });
+});
+
+describe('isLoopbackBindAddress', () => {
+  it.each(['127.0.0.1', '127.8.9.10', '::1', 'localhost', 'LOCALHOST', 'app.localhost'])(
+    'treats %j as loopback',
+    (value) => { expect(isLoopbackBindAddress(value)).toBe(true); },
+  );
+
+  it.each([
+    '0.0.0.0', '::', '192.168.1.20', 'my-laptop', 'my-laptop.local', '',
+    '127.1', '127.0.0.1.evil.example', 'localhost.evil.example',
+  ])('treats %j as reachable from the network', (value) => {
+    expect(isLoopbackBindAddress(value)).toBe(false);
+  });
+
+  it('treats a missing address as reachable from the network', () => {
+    expect(isLoopbackBindAddress(undefined as any)).toBe(false);
+    expect(isLoopbackBindAddress(null as any)).toBe(false);
   });
 });
 

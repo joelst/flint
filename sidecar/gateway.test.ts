@@ -336,7 +336,7 @@ describe('gateway pass-through', () => {
 
   it('rewrites the Host header so upstream never sees the client value', async () => {
     gateway = await startGateway();
-    await request(gateway.publicPort, '/v1/models', { headers: { host: 'evil.example' } });
+    await request(gateway.publicPort, '/v1/models', { headers: { host: 'app.localhost:1234' } });
     expect(upstream.state.hits[0].headers.host).toBe(`127.0.0.1:${upstream.port}`);
   });
 
@@ -3920,5 +3920,195 @@ describe('gateway path policy', () => {
     expect(classifyGatewayRoute('/v1/systemone')).toBe('decision');
     expect(classifyGatewayRoute('/v1/rank/extra')).toBe('other');
     expect(classifyGatewayRoute('/v1/models/rank')).toBe('models');
+  });
+});
+
+describe('gateway Host policy', () => {
+  const COLD = 'cold-model';
+  const CHAT = JSON.stringify({ model: COLD, messages: [{ role: 'user', content: 'hi' }] });
+
+  // Exact bytes on a raw socket: http.request cannot send an absent, empty or repeated Host.
+  async function rawRequest (port: number, text: string, address = '127.0.0.1') {
+    const socket = net.connect(port, address);
+    const chunks: Buffer[] = [];
+    socket.setTimeout(5_000, () => socket.destroy(new Error('no response')));
+    socket.on('data', (chunk) => chunks.push(chunk));
+    await new Promise<void>((resolve, reject) => {
+      socket.once('connect', () => socket.write(text));
+      socket.once('error', reject);
+      socket.once('close', () => resolve());
+    });
+    const raw = Buffer.concat(chunks).toString('utf8');
+    const split = raw.indexOf('\r\n\r\n');
+    const head = raw.slice(0, split).split('\r\n');
+    const headers = Object.fromEntries(head.slice(1).map((line) => {
+      const colon = line.indexOf(':');
+      return [line.slice(0, colon).toLowerCase(), line.slice(colon + 1).trim()];
+    }));
+    let body = raw.slice(split + 4);
+    if (headers['transfer-encoding'] === 'chunked') {
+      let decoded = '';
+      for (let rest = body; ;) {
+        const eol = rest.indexOf('\r\n');
+        const size = Number.parseInt(rest.slice(0, eol), 16);
+        if (!size) break;
+        decoded += rest.slice(eol + 2, eol + 2 + size);
+        rest = rest.slice(eol + 2 + size + 2);
+      }
+      body = decoded;
+    }
+    return { status: Number(head[0].split(' ')[1]), headers, body };
+  }
+
+  const chat = (port: number, hostLines: string, version = '1.1', address?: string) => rawRequest(
+    port,
+    `POST /v1/chat/completions HTTP/${version}\r\n${hostLines}Content-Type: application/json\r\n`
+      + `Content-Length: ${Buffer.byteLength(CHAT)}\r\nConnection: close\r\n\r\n${CHAT}`,
+    address,
+  );
+
+  function watchedHooks () {
+    return {
+      resolve: vi.fn(async (id: string) => (id ? { alias: id, variantId: null } : null)),
+      load: vi.fn(async (alias: string) => { upstream.state.loaded.add(alias); return alias; }),
+      getLoadedModel: vi.fn(async () => null),
+      onActivity: vi.fn(() => undefined),
+      onAccess: vi.fn(),
+      admitRequest: vi.fn(() => () => {}),
+    };
+  }
+  const touched = (hooks: Record<string, any>) => Object.entries(hooks)
+    .filter(([, hook]) => hook.mock.calls.length > 0)
+    .map(([name]) => name);
+
+  it.each([
+    '127.0.0.1', '127.0.0.1:5272', '127.5.6.7:80', '127.255.255.254',
+    'localhost', 'LocalHost:5272', 'app.localhost', 'API.Localhost:3000', 'a-b.c1.localhost',
+    '[::1]', '[::1]:5272',
+  ])('serves a request addressed to %s', async (host) => {
+    gateway = await startGateway();
+    const res = await rawRequest(
+      gateway.publicPort,
+      `GET /v1/models HTTP/1.1\r\nHost: ${host}\r\nConnection: close\r\n\r\n`,
+    );
+    expect(res.status).toBe(200);
+    expect(upstream.state.hits).toHaveLength(1);
+  });
+
+  it('reads the Host header name in any case', async () => {
+    gateway = await startGateway();
+    const res = await rawRequest(
+      gateway.publicPort,
+      'GET /v1/models HTTP/1.1\r\nhOsT: LOCALHOST:5272\r\nConnection: close\r\n\r\n',
+    );
+    expect(res.status).toBe(200);
+    expect(upstream.state.hits).toHaveLength(1);
+  });
+
+  const REJECTED: Array<[string, string, string?]> = [
+    ['a public name', 'Host: evil.example:5272\r\n'],
+    ['127.0.0.1 as the first labels of a public name', 'Host: 127.0.0.1.evil.example\r\n'],
+    ['localhost as the first label of a public name', 'Host: localhost.evil.example:5272\r\n'],
+    ['the same look-alike in uppercase', 'Host: LOCALHOST.EVIL.EXAMPLE\r\n'],
+    ['a name that only ends in localhost', 'Host: notlocalhost\r\n'],
+    ['userinfo ahead of a public host', 'Host: 127.0.0.1@evil.example\r\n'],
+    ['userinfo ahead of a loopback host', 'Host: evil.example@127.0.0.1:5272\r\n'],
+    ['a trailing dot', 'Host: localhost.\r\n'],
+    ['shorthand IPv4', 'Host: 127.1\r\n'],
+    ['zero-padded IPv4', 'Host: 127.000.000.001\r\n'],
+    ['an out-of-range quad', 'Host: 127.0.0.256\r\n'],
+    ['a LAN address', 'Host: 192.168.1.20:5272\r\n'],
+    ['the unspecified address', 'Host: 0.0.0.0:5272\r\n'],
+    ['an unbracketed IPv6 loopback', 'Host: ::1\r\n'],
+    ['another bracketed IPv6 address', 'Host: [::2]:5272\r\n'],
+    ['a bracketed IPv4-mapped loopback', 'Host: [::ffff:127.0.0.1]:5272\r\n'],
+    ['an empty Host', 'Host:\r\n'],
+    ['a second Host that is not loopback', 'Host: 127.0.0.1\r\nHost: evil.example\r\n'],
+    ['a first Host that is not loopback', 'Host: evil.example\r\nHost: 127.0.0.1\r\n'],
+    ['a second Host named in another case', 'Host: 127.0.0.1\r\nhOsT: evil.example\r\n'],
+    ['no Host at all (HTTP/1.0)', '', '1.0'],
+  ];
+
+  it.each(REJECTED)(
+    'on a loopback bind answers 421 before running anything for %s, and serves the same request with a loopback Host',
+    async (_label, hostLines, version) => {
+      const hooks = watchedHooks();
+      gateway = await startGateway(hooks);
+      const port = gateway.publicPort;
+
+      const refused = await chat(port, hostLines, version);
+      expect(refused.status).toBe(421);
+      expect(refused.headers['content-type']).toBe('application/json');
+      expect(JSON.parse(refused.body).error).toMatchObject({ type: 'invalid_request_error' });
+      expect(touched(hooks)).toEqual([]);
+      expect(upstream.state.hits).toEqual([]);
+
+      const served = await chat(port, `Host: 127.0.0.1:${port}\r\n`, version);
+      expect(served.status).toBe(200);
+      expect(hooks.admitRequest).toHaveBeenCalledTimes(1);
+      expect(hooks.load).toHaveBeenCalledTimes(1);
+      expect(upstream.state.hits).toHaveLength(2);
+    },
+  );
+
+  describe('on a bind that other machines can reach', () => {
+    // A connection to this machine's own LAN address arrives from that address, so the remote
+    // address is not loopback while the Host can still name loopback.
+    const lanAddress = Object.values(os.networkInterfaces())
+      .flat()
+      .find((entry) => entry && entry.family === 'IPv4' && !entry.internal)?.address;
+
+    it.skipIf(!lanAddress)('does not autoload for a caller that is not on this computer, even when its Host names loopback', async () => {
+      const hooks = watchedHooks();
+      gateway = await startGateway({ ...hooks, bindAddress: '0.0.0.0' });
+      const port = gateway.publicPort;
+
+      const refused = await chat(port, `Host: 127.0.0.1:${port}\r\n`, '1.1', lanAddress);
+      expect(refused.status).toBe(400);
+      expect(refused.body).toContain('must be loaded before inference');
+      expect(hooks.load).not.toHaveBeenCalled();
+      expect(upstream.state.hits).toHaveLength(1);
+
+      const served = await chat(port, `Host: 127.0.0.1:${port}\r\n`);
+      expect(served.status).toBe(200);
+      expect(hooks.load).toHaveBeenCalledTimes(1);
+      expect(upstream.state.hits).toHaveLength(3);
+    });
+
+    it('still serves any Host name and never passes it upstream', async () => {
+      upstream.state.loaded.add(COLD);
+      gateway = await startGateway({ bindAddress: '0.0.0.0' });
+      const res = await chat(gateway.publicPort, 'Host: evil.example:5272\r\n');
+      expect(res.status).toBe(200);
+      expect(upstream.state.hits[0].headers.host).toBe(`127.0.0.1:${upstream.port}`);
+    });
+
+    it.each([
+      ['a public name', 'Host: evil.example:5272\r\n'],
+      ['a LAN address', 'Host: 192.168.1.20:5272\r\n'],
+      ['a look-alike of localhost', 'Host: localhost.evil.example\r\n'],
+      ['userinfo', 'Host: user@127.0.0.1\r\n'],
+      ['an empty Host', 'Host:\r\n'],
+      ['a second Host that is not loopback', 'Host: 127.0.0.1\r\nHost: evil.example\r\n'],
+      ['no Host at all (HTTP/1.0)', '', '1.0'],
+    ] as Array<[string, string, string?]>)(
+      'does not autoload for %s even over a loopback connection, and does for a loopback Host',
+      async (_label, hostLines, version) => {
+        const hooks = watchedHooks();
+        gateway = await startGateway({ ...hooks, bindAddress: '0.0.0.0' });
+        const port = gateway.publicPort;
+
+        const refused = await chat(port, hostLines, version);
+        expect(refused.status).toBe(400);
+        expect(refused.body).toContain('must be loaded before inference');
+        expect(hooks.load).not.toHaveBeenCalled();
+        expect(upstream.state.hits).toHaveLength(1);
+
+        const served = await chat(port, `Host: 127.0.0.1:${port}\r\n`, version);
+        expect(served.status).toBe(200);
+        expect(hooks.load).toHaveBeenCalledTimes(1);
+        expect(upstream.state.hits).toHaveLength(3);
+      },
+    );
   });
 });

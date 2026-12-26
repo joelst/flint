@@ -238,3 +238,62 @@ export function isLoopbackAddress (address) {
   const addr = String(address || '').replace(/^::ffff:/, '');
   return addr === '127.0.0.1' || addr === '::1' || addr.startsWith('127.');
 }
+
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const DOTTED_QUAD_OCTET = /^(?:0|[1-9]\d{0,2})$/;
+
+/**
+ * A lowercase host name that is loopback by itself: `localhost`, a name under `.localhost`, or
+ * a canonical 127.0.0.0/8 dotted quad. A name that merely starts with a loopback label
+ * (`localhost.evil.example`, `127.0.0.1.evil.example`), a trailing dot, and shorthand or
+ * zero-padded IPv4 are not.
+ */
+function isLoopbackHostName (name) {
+  if (name === 'localhost') return true;
+  if (name.endsWith('.localhost')) {
+    return name.slice(0, -'.localhost'.length).split('.').every(label => DNS_LABEL.test(label));
+  }
+  const octets = name.split('.');
+  return octets.length === 4
+    && octets.every(octet => DOTTED_QUAD_OCTET.test(octet) && Number(octet) <= 255)
+    && octets[0] === '127';
+}
+
+/**
+ * Whether one Host header value names a loopback host: `localhost`, a name under `.localhost`,
+ * a 127.0.0.0/8 dotted quad or the bracketed `[::1]`, in any case, with or without a port.
+ * Only the host part is checked, never the port: a tunnel or port forward changes it, and a
+ * rebinding page can always use the right one. Userinfo and anything else is refused.
+ */
+export function isLoopbackHostHeader (value) {
+  if (typeof value !== 'string') return false;
+  const match = /^(\[::1\]|[a-z0-9.-]+)(?::\d{0,5})?$/i.exec(value);
+  return match !== null && (match[1] === '[::1]' || isLoopbackHostName(match[1].toLowerCase()));
+}
+
+/**
+ * Whether a request carries a Host header and every Host line names a loopback host. Reads the
+ * raw header list because `req.headers.host` keeps only the first of several Host lines, and a
+ * missing Host (HTTP/1.0) or an empty one must count as not loopback.
+ */
+export function requestHostsAreLoopback (rawHeaders) {
+  if (!Array.isArray(rawHeaders)) return false;
+  let seen = 0;
+  for (let index = 0; index + 1 < rawHeaders.length; index += 2) {
+    if (String(rawHeaders[index]).toLowerCase() !== 'host') continue;
+    if (!isLoopbackHostHeader(rawHeaders[index + 1])) return false;
+    seen += 1;
+  }
+  return seen > 0;
+}
+
+/**
+ * Whether a configured bind address can only be reached from this computer: a 127.0.0.0/8
+ * literal, `::1`, `localhost` or a name under `.localhost`. Everything else (`0.0.0.0`, `::`,
+ * a LAN address, any other host name or spelling) counts as reachable from the network.
+ */
+export function isLoopbackBindAddress (bindAddress) {
+  if (typeof bindAddress !== 'string') return false;
+  const value = bindAddress.toLowerCase();
+  return value === '::1' || isLoopbackHostName(value);
+}

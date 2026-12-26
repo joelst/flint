@@ -239,6 +239,8 @@ On Windows, **Settings → About** checks the stable release channel. Checking i
 
 After changing port or bind: **Apply & restart** (or Apply if the service is stopped, then Start in Diagnostics). Non-loopback bind asks for confirmation — it can expose the service on your network.
 
+On a loopback bind (`127.0.0.1`, `::1`, `localhost`) the service answers only requests addressed to `localhost`, a `127.x.x.x` address or `[::1]`. Any other Host name gets `421 Misdirected Request`, which stops a web page that points its own domain at your computer from using the endpoint. Only the name is checked, not the port. A reverse proxy or tunnel that forwards a public name to a loopback-bound Flint must rewrite the Host header to a loopback name. A non-loopback bind has no sign-in: any machine that can reach the port can use the endpoint under any Host name. Flint starts a model on demand only for a request that comes from this computer and is addressed to a loopback name.
+
 #### Tools running inside WSL2
 
 WSL2's default NAT mode gives the VM its own loopback, so a client inside WSL — OpenClaw, OpenCode, Codex CLI — **cannot reach Flint on `127.0.0.1`**, even though the same URL works fine from Windows. This is the most common reason a copied Integrations snippet fails with a connection error.
