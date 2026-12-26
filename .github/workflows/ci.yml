@@ -231,6 +231,12 @@ jobs:
       - name: Stage koffi native resources
         run: npm run stage:koffi
 
+      # The Linux job runs the suite with coverage but skips every Windows-only case, including
+      # the ones that load the real native core, so no other CI leg ran them.
+      - name: Run tests (Windows)
+        if: matrix.os == 'windows-latest'
+        run: npm test
+
       # Packaging prerequisites and a real sidecar-runtime smoke. These catch the
       # class of bug that only shows up in an installed build, which is invisible
       # to the unit tests and shipped broken through several green releases.
@@ -253,10 +259,22 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: npm run smoke:runtime
 
+      # On the hosted runner the WebView2 accessibility tree sometimes never appears. The attempt then
+      # fails after its 60 s deadline (run 51552596663: "The Models navigation button was not
+      # accessible"; run 51672782958 failed at the same step) and passes when re-run. One more attempt
+      # in a fresh process, with an annotation, so a pass after a retry is visible and a second
+      # failure still fails the job.
       - name: Settings GUI smoke (Windows debug exe)
         if: matrix.os == 'windows-latest'
         timeout-minutes: 5
-        run: npm run smoke:gui:windows
+        shell: pwsh
+        run: |
+          npm run smoke:gui:windows
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning title=Settings GUI smoke retried::The first attempt failed and the smoke ran again. A pass after this does not rule out an intermittent startup hang; read the first attempt above.'
+            npm run smoke:gui:windows
+            exit $LASTEXITCODE
+          }
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
