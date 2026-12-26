@@ -195,6 +195,7 @@ export default defineConfig(() => ({
         'sidecar/cache-inventory.js',
         'scripts/release-metadata.cjs',
         'scripts/release-assets.cjs',
+        'scripts/verify-release-assets.cjs',
         'scripts/verify-ipc-contracts.cjs',
         'scripts/verify-markdown-links.cjs',
         'scripts/stage-koffi-native.cjs',
