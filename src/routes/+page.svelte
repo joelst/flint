@@ -225,7 +225,7 @@
     startupWebToolsPatch,
     type AppSettingDefaults,
   } from "$lib/conversation-settings";
-  import { readRuntimeGpu, writeRuntimeGpu, runtimeGpuChoices, runtimeGpuPanelVisible, runtimeGpuRestartRequired, cudaVisibleAccelerators, isCudaVariant, planVramAdmission, vramBudgetOf } from "$lib/runtime-gpu";
+  import { readRuntimeGpu, writeRuntimeGpu, runtimeGpuChoices, runtimeGpuPanelVisible, runtimeGpuRestartRequired, isCudaVariant, planVramAdmission, summarizeGpuVram, vramBudgetOf } from "$lib/runtime-gpu";
   import { readSharedHost, writeSharedHost } from "$lib/shared-host";
   import { decideChipFetchHop, detectFetchableUrls, isFetchableUrl } from "$lib/url-chips";
   import {
@@ -4533,31 +4533,7 @@ updateStateFromSdk();
   } {
     // CUDA loads see only the selector the running child was spawned with (not the pending picker
     // value); other providers (DirectML, WebGPU) keep the unrestricted inventory.
-    const all = state.poolStats?.accelerators || [];
-    const gpus = (cudaOnly ? cudaVisibleAccelerators(all, runtimeGpuApplied) : all).filter(
-      (a) => a.kind === "gpu",
-    );
-    let freeMb = 0;
-    let usedMb = 0;
-    let maxFreeMb = 0;
-    let telemetryKnown = false;
-    const names: string[] = [];
-    for (const g of gpus) {
-      names.push(g.name);
-      if (g.totalMb != null) totalMb += g.totalMb;
-      if (g.freeMb != null) {
-        telemetryKnown = true;
-        freeMb += g.freeMb;
-        maxFreeMb = Math.max(maxFreeMb, g.freeMb);
-      } else if (g.totalMb != null && g.usedMb != null) {
-        telemetryKnown = true;
-        const f = Math.max(0, g.totalMb - g.usedMb);
-        freeMb += f;
-        maxFreeMb = Math.max(maxFreeMb, f);
-      }
-      if (g.usedMb != null) usedMb += g.usedMb;
-    }
-    return { totalMb, freeMb, usedMb, count: gpus.length, maxFreeMb, names, telemetryKnown };
+    return summarizeGpuVram(state.poolStats?.accelerators, cudaOnly, runtimeGpuApplied);
   }
 
   type CompareMemPlan = {
