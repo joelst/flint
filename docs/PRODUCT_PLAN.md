@@ -1037,7 +1037,7 @@ Rubber-duck: this is not a security product. The boundary already exists; 1.0 re
 
 - Prune unused grants: opener plugin (renderer never imported it); `$RESOURCE` read scope (sidecar paths are native `trusted_runtime_paths`); redundant `core:tray:default` / `core:menu:default` (already in `core:default`). Keep `$RESOURCE` write deny. Comment each survivor.
 - Dedicated `src/lib/security-boundary.test.ts` that fails CI if opener/spawn/kill return, `$RESOURCE` reads return, shell execute is more than `node -v`, IPC allowlists drift, or BYOM `isInsideRoot` accepts a traversal.
-- Cache `runtime/foundry-native-cache` in CI/release. CI runs `npm run ci:deps` (extract packages, restore cache, `npm rebuild`) so the SDK `skipIfPresent` installer sees the cores. There is no root `preinstall` restore; that hook cannot run before the SDK installer.
+- Cache `runtime/foundry-native-cache` in CI only; the release workflow restores no caches. CI runs `npm run ci:deps` (extract packages, restore cache, `npm rebuild`) so the SDK `skipIfPresent` installer sees the cores. There is no root `preinstall` restore; that hook cannot run before the SDK installer.
 - Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; the tree's `0.11.0` version is not yet a published release.
 
 ### Wave 2 — Native lifecycle and conversation integrity
@@ -1089,7 +1089,7 @@ completion or cancellation is established.
 
 ### Wave 7 — Packaged smoke and dogfood
 
-- CI (Windows): after the debug Tauri build, `FLINT_RUNTIME_SMOKE=1` launches `Flint.exe` and exits 0 when the sidecar phase is `ready` (`npm run smoke:runtime`). Does not load a model.
+- CI (Windows): after the debug Tauri build, `FLINT_RUNTIME_SMOKE=1` launches `Flint.exe` with every PATH directory that holds `node` removed, and exits 0 when the sidecar phase is `ready` (`npm run smoke:runtime`), so only the packaged Node can have started it. Does not load a model.
 - Process still required: signed clean-machine install, download/load/chat/stop/quit/relaunch. macOS: recorded `install-macos.sh` boot as evaluation evidence.
 
 ### Wave 8 — Stable updater channel

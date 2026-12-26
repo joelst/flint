@@ -19,6 +19,11 @@ import { killAndWait } from './test-process.js';
 const APP = `flint-byom-test-${process.pid}`;
 const appHome = path.join(os.homedir(), `.${APP}`);
 const cacheRoot = path.join(appHome, 'cache', 'models');
+// The native core loaded into this test process keeps its log file open until the process exits,
+// so a log under appHome could never be deleted and would leave the directory behind in the home
+// folder. Its log goes to the temp folder instead; the sidecar's own log stays under appHome and
+// is removable once the sidecar has exited.
+const nativeLogsDir = path.join(os.tmpdir(), `${APP}-native-logs`);
 const libraryPath = path.resolve(
   'node_modules/foundry-local-sdk/prebuilds/win32-x64',
 );
@@ -46,6 +51,7 @@ async function getNativeManager() {
   nativeManager = (FoundryLocalManager as any).create({
     appName: APP,
     logLevel: 'error',
+    logsDir: nativeLogsDir,
     libraryPath,
   });
   return nativeManager;
@@ -127,7 +133,14 @@ beforeAll(async () => {
 afterAll(async () => {
   if (proc) await killAndWait(proc);
   for (const d of tempDirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch {} }
-  try { fs.rmSync(appHome, { recursive: true, force: true }); } catch {}
+  // appHome holds only the sidecar's files now, so a failure here is a real leak: say so.
+  try {
+    fs.rmSync(appHome, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  } catch (error) {
+    console.warn(`Could not remove ${appHome}: ${(error as Error).message}`);
+  }
+  // Still open in this process on Windows; the OS temp folder is where such debris belongs.
+  try { fs.rmSync(nativeLogsDir, { recursive: true, force: true }); } catch {}
 }, 15000);
 
 describe('BYOM inspect', () => {

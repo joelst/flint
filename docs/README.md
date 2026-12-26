@@ -13,6 +13,7 @@ to load for a given task.
 | [USER_GUIDE.md](./USER_GUIDE.md) | Current navigation, first run, common tasks, bind vs client URL, troubleshooting |
 | [PRODUCT_PLAN.md](./PRODUCT_PLAN.md) | 1.0 implementation sequencing, acceptance gates, and native supervision decisions |
 | [CHANGELOG.md](../CHANGELOG.md) | Versioned release notes |
+| [SECURITY.md](../SECURITY.md) | Supported versions, private vulnerability reporting, trust boundaries |
 
 ## Contributors
 

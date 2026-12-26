@@ -104,7 +104,7 @@ export function buildNodeMissingMessage(
   // Only bundled was attempted (preference=bundled, or bundled-only probe).
   if (triedBundled && !triedPath) {
     return [
-      `Flint could not start its bundled Node.js ${minLabel}+ runtime for the Foundry sidecar.`,
+      'Flint could not start its bundled Node.js runtime for the Foundry sidecar.',
       'The packaged Node binary is missing or failed to launch.',
       '',
       'Try reinstalling Flint from the latest release.',
@@ -129,8 +129,8 @@ export function buildNodeMissingMessage(
 
   // Auto / both attempted: bundled failed, then PATH failed.
   return [
-    `Flint needs Node.js ${minLabel}+ to run the local Foundry sidecar.`,
-    'Bundled runtime was not available, and Node.js was not found on PATH.',
+    'Flint could not start its bundled Node.js runtime for the Foundry sidecar.',
+    `Bundled runtime was not available, and Node.js ${minLabel}+ was not found on PATH.`,
     '',
     'Install the LTS build from https://nodejs.org then quit and reopen Flint.',
     'Windows (optional): winget install OpenJS.NodeJS.LTS',
@@ -162,12 +162,74 @@ export function buildNodeProbeFailedMessage(detail?: string): string {
   const extra = detail ? `\nDetails: ${detail}` : '';
   return [
     'Could not verify the Node.js installation required for the Foundry sidecar.',
-    `Need Node.js ${MIN_NODE_VERSION.major}+ (bundled runtime or on PATH).`,
+    `Flint needs its bundled Node.js runtime, or Node.js ${formatNodeVersion(MIN_NODE_VERSION)}+ on PATH.`,
     'Download: https://nodejs.org — or reinstall Flint / run `npm run ensure:node`.',
     extra,
   ]
     .filter(Boolean)
     .join('\n');
+}
+
+/** Label and health for the About page's Node.js row. */
+export function describeNodeRuntimeForAbout(result: NodePreflightResult): {
+  label: string;
+  ok: boolean;
+} {
+  if (result.ok) {
+    const mode = result.mode === 'bundled' ? 'bundled' : result.mode === 'path' ? 'PATH' : '';
+    return { label: mode ? `${result.version.raw} (${mode})` : result.version.raw, ok: true };
+  }
+  // The floor belongs to the PATH fallback; the packaged runtime is not held to it.
+  const floor = formatNodeVersion(MIN_NODE_VERSION);
+  return {
+    label: result.found?.raw
+      ? `${result.found.raw} (need ${floor}+)`
+      : `Not found (bundled runtime unavailable; PATH needs ${floor}+)`,
+    ok: false,
+  };
+}
+
+/** Native errors that mean the Node executable itself could not be found or started. */
+const NODE_SPAWN_FAILURE_MARKERS = [
+  'enoent',
+  'not found',
+  'is not recognized',
+  'failed to find sidecar',
+  'sidecar binary',
+] as const;
+
+/**
+ * Message for a sidecar that did not reach ready.
+ *
+ * Only the native spawn error (`commandError`) can say Node is missing. The sidecar's stderr proves
+ * Node ran, so a "not found" or ENOENT in it (a native library, a model, a child process) is the real
+ * error and is shown as such rather than blamed on the Node binary.
+ */
+export function formatSidecarStartupFailure(input: {
+  stdoutEventFired: boolean;
+  stderrLines: string[];
+  closeData: { code?: number | null; signal?: string | number | null } | null;
+  commandError: string | null;
+  activeNodeMode: NodeRuntimeMode | null;
+}): string {
+  const { stdoutEventFired, stderrLines, closeData, commandError, activeNodeMode } = input;
+  const spawnError = (commandError ?? '').toLowerCase();
+  if (NODE_SPAWN_FAILURE_MARKERS.some((marker) => spawnError.includes(marker))) {
+    return buildNodeMissingMessage(undefined, {
+      bundledOnly: activeNodeMode === 'bundled',
+      tried: activeNodeMode ? [activeNodeMode] : ['bundled', 'path'],
+    });
+  }
+
+  const details: string[] = [`stdout listener fired: ${stdoutEventFired}`];
+  if (commandError) details.push(`shell error: ${commandError}`);
+  if (closeData) {
+    details.push(`exit code: ${closeData.code ?? 'unknown'}`);
+    if (closeData.signal) details.push(`signal: ${closeData.signal}`);
+  }
+  const lastStderr = stderrLines.at(-1);
+  if (lastStderr) details.push(`last stderr: ${lastStderr}`);
+  return `Sidecar did not emit ready signal (${details.join(', ')})`;
 }
 
 /** Higher = more actionable for the user when multiple modes fail. */

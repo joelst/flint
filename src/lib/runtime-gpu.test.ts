@@ -9,6 +9,7 @@ import {
   runtimeGpuChoices,
   runtimeGpuPanelVisible,
   runtimeGpuRestartRequired,
+  summarizeGpuVram,
   writeRuntimeGpu,
 } from './runtime-gpu';
 
@@ -228,5 +229,58 @@ describe('cudaVisibleAccelerators', () => {
   });
   it('drops an NVIDIA row without identity', () => {
     expect(cudaVisibleAccelerators([{ kind: 'gpu', name: 'X', vendor: 'nvidia' }], UUID)).toEqual([]);
+  });
+});
+
+describe('summarizeGpuVram', () => {
+  const other = 'GPU-aaaaaaaa-1111-2222-3333-444455556666';
+  const gpu = (name: string, deviceId: string | null, totalMb: number | null, usedMb: number | null, freeMb: number | null) => ({
+    kind: 'gpu' as const,
+    name,
+    vendor: 'nvidia',
+    deviceId,
+    totalMb,
+    usedMb,
+    freeMb,
+  });
+
+  it('sums total, used and free across GPUs and reports the largest free block', () => {
+    expect(
+      summarizeGpuVram([gpu('A', UUID, 16000, 2000, 14000), gpu('B', other, 24000, 4000, 20000)], false, ''),
+    ).toEqual({
+      totalMb: 40000,
+      freeMb: 34000,
+      usedMb: 6000,
+      count: 2,
+      maxFreeMb: 20000,
+      names: ['A', 'B'],
+      telemetryKnown: true,
+    });
+  });
+
+  it('derives free memory from total and used, never below zero', () => {
+    const summary = summarizeGpuVram(
+      [gpu('A', UUID, 8000, 3000, null), gpu('B', other, 4000, 5000, null)],
+      false,
+      '',
+    );
+    expect(summary).toMatchObject({ totalMb: 12000, freeMb: 5000, maxFreeMb: 5000, usedMb: 8000, telemetryKnown: true });
+  });
+
+  it('is empty and not known when there is no GPU or no telemetry', () => {
+    const empty = { totalMb: 0, freeMb: 0, usedMb: 0, count: 0, maxFreeMb: 0, names: [], telemetryKnown: false };
+    expect(summarizeGpuVram(undefined, false, '')).toEqual(empty);
+    expect(summarizeGpuVram([{ kind: 'npu', name: 'NPU', totalMb: 1, usedMb: 1, freeMb: 1 }], false, '')).toEqual(empty);
+    expect(summarizeGpuVram([gpu('A', UUID, null, null, null)], false, '')).toMatchObject({
+      count: 1,
+      totalMb: 0,
+      telemetryKnown: false,
+    });
+  });
+
+  it('restricts CUDA loads to the applied selector but not other providers', () => {
+    const devices = [gpu('A', UUID, 16000, 2000, 14000), gpu('B', other, 24000, 4000, 20000)];
+    expect(summarizeGpuVram(devices, true, other)).toMatchObject({ count: 1, totalMb: 24000, names: ['B'] });
+    expect(summarizeGpuVram(devices, false, other)).toMatchObject({ count: 2, totalMb: 40000 });
   });
 });
