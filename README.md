@@ -170,7 +170,7 @@ below retain an older Verified badge.
 
 - Node.js 22+ and npm  
 - Rust + Cargo (Tauri 2)  
-- Windows: MSVC + Windows SDK (see [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md); `build-local.ps1` helps wire `cl.exe` / SignTool)
+- Windows: MSVC + Windows SDK, built from a Developer PowerShell for Visual Studio so `cl.exe` is on PATH (see [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md))
 
 ---
 

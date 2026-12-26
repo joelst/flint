@@ -12,7 +12,7 @@ For signed release pipeline setup, see [RELEASE.md](./RELEASE.md).
 
 - **Node.js 22+** + npm (needed to *build* Flint; release installers **bundle** a Node binary for the sidecar â€” Spike A)
 - **Rust** + Cargo (Tauri)
-- Windows: Visual Studio Build Tools / MSVC for native builds (use `build-local.ps1` if `cl.exe` / SignTool paths need wiring)
+- Windows: Visual Studio Build Tools / MSVC for native builds; run Cargo and Tauri from a Developer PowerShell for Visual Studio (or any shell with `cl.exe` and the Windows SDK on PATH), otherwise the build stops with "cannot find cl.exe"
 
 `npm install` runs the Foundry Local SDK install script, which downloads the ONNX Runtime / ORT-GenAI libraries into `node_modules/foundry-local-sdk/prebuilds/<platform>/`, next to the `foundry_local` native the package itself ships. Release builds also run `npm run ensure:foundry` so missing native assets fail before packaging. In CI, `npm run ci:deps` restores `runtime/foundry-native-cache` into that directory before the install script runs; the cache records the SDK and runtime versions it was saved from and a restore that does not match them is refused. The release workflow restores no caches: a signed build must not contain a binary that an earlier run could have written to a cache. `scripts/release-workflow-caches.test.js` guards that: no line of `release.yml` may mention a cache except `package-manager-cache: false`, every `setup-node` step must set that input (`setup-node` otherwise restores an npm cache whenever `package.json` names npm in `packageManager` or `devEngines.packageManager`), and the workflow may use only the actions the test lists, so an action whose defaults cache is read before it is added.
 
@@ -35,7 +35,7 @@ Dev without staging still works if Node 22+ is on PATH. For release/dogfood of â
 ```bash
 npm run ensure:node
 npm run smoke:node
-# Windows local: use build-local.ps1 so cl.exe / SignTool are on PATH
+# Windows local: run this from a Developer PowerShell for Visual Studio so cl.exe is on PATH
 npm run tauri:build:local
 npm run verify:bundle
 ```
@@ -269,12 +269,13 @@ To refresh them:
    `package.json`. Set it to the next release (currently `0.11.0`) in the same
    terminal that starts the dev build, before Vite starts. That does not change
    `package.json`, `src-tauri/tauri.conf.json`, or `src-tauri/Cargo.toml`.
-   On Windows, also enable WebView2's remote debugging port so its content can be
-   driven over the Chrome DevTools Protocol (CDP):
+   On Windows, from a Developer PowerShell for Visual Studio, also enable
+   WebView2's remote debugging port so its content can be driven over the
+   Chrome DevTools Protocol (CDP):
    ```powershell
    $env:VITE_FLINT_BUILD_VERSION = "0.11.0"
    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
-   .\build-local.ps1 -Command "npm run tauri dev"
+   npm run tauri dev
    ```
    On macOS, run `VITE_FLINT_BUILD_VERSION=0.11.0 npm run tauri dev`. The terminal
    that invokes the capture script needs Accessibility and Screen Recording
