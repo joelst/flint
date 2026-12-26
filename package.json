@@ -30,6 +30,7 @@
     "verify:ipc-contracts": "node scripts/verify-ipc-contracts.cjs",
     "verify:markdown-links": "node scripts/verify-markdown-links.cjs",
     "verify:release": "node scripts/verify-release-metadata.cjs",
+    "verify:release-assets": "node scripts/verify-release-assets.cjs",
     "run:built": "pwsh scripts/run-built.ps1",
     "changeset": "changeset",
     "version": "changeset version && node scripts/sync-versions.cjs"

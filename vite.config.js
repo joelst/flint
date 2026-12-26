@@ -196,6 +196,8 @@ export default defineConfig(() => ({
         'scripts/release-metadata.cjs',
         'scripts/version-files.cjs',
         'scripts/sync-versions.cjs',
+        'scripts/release-assets.cjs',
+        'scripts/verify-release-assets.cjs',
         'scripts/verify-ipc-contracts.cjs',
         'scripts/verify-markdown-links.cjs',
         'scripts/stage-koffi-native.cjs',
