@@ -259,8 +259,20 @@ pub async fn web_tool_execute(app: AppHandle, request: Value) -> Result<Value, S
 mod tests {
     use super::*;
 
+    // The helper runs with a cleared environment, so on Unix a bare `node` is not found through PATH.
+    fn node_binary() -> PathBuf {
+        let name = if cfg!(windows) { "node.exe" } else { "node" };
+        std::env::var_os("PATH")
+            .and_then(|paths| {
+                std::env::split_paths(&paths)
+                    .map(|directory| directory.join(name))
+                    .find(|candidate| candidate.is_file())
+            })
+            .unwrap_or_else(|| PathBuf::from(name))
+    }
+
     fn node(script: &str) -> Command {
-        let mut command = Command::new("node");
+        let mut command = Command::new(node_binary());
         command.arg("-e").arg(script);
         command
     }

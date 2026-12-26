@@ -258,6 +258,13 @@ jobs:
         timeout-minutes: 5
         run: npm run smoke:gui:windows
 
+      # `cargo check` only type-checks. The runtime supervisor, transport and web-tool
+      # host have unit tests that must run on the shipping targets (cfg(windows) and
+      # cfg(unix) branches differ). --locked also fails on Cargo.lock drift.
+      - name: Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --locked
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
