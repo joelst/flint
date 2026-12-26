@@ -1,5 +1,20 @@
 # Flint Changelog
 
+## 0.12.0
+
+### Minor Changes
+
+- 7bc21da: Pin Foundry Local SDK and core to 2.5.0, with experimental ranking and decision models (Try it, `/v1/rank`, `/v1/systemone`), BYOM conversion guidance, Playground copy-as-code and more integration recipes. The gateway now forwards only `/status` and `/v1/**`.
+
+### Patch Changes
+
+- 7bc21da: Allow Try it to select cached ranking and decision model variants.
+- 7bc21da: Bound ranking and decision request handling across queue waits and malformed input.
+- 7bc21da: Bound non-generative request validation work and speed up endpoint self-tests.
+  Label unrun integration examples accurately.
+- 7bc21da: Update the bundled Node runtime to 26.15.1.
+- 7bc21da: Protect Try it during pool tests and clarify copied request limitations.
+
 ## 0.11.0
 
 ### Minor Changes
