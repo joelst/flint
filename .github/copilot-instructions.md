@@ -174,7 +174,7 @@ Facts only — no history. Record what is true now; `git log` and `CHANGELOG.md`
 - Bundle Foundry SDK assets + sidecar together when changing runtime files.
 
 ## Versioning
-- Version in three places: `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`.
+- Version in five files: `package.json`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and the app's own entries in `src-tauri/Cargo.lock` and `package-lock.json`. `scripts/sync-versions.cjs` writes all five; `cargo --locked` fails when Cargo.lock names another version than Cargo.toml, and the CI `check` job runs `verify:release` over all five.
 - Code PRs: `npm run changeset` → commit `.changeset/*.md`. CI enforces changesets on code changes.
 - Keep a changeset **one or two lines**, describing the user-visible effect. Detail belongs in the commit message and PR body; changesets are concatenated into `CHANGELOG.md`.
 - The **empty form** (`---`/`---` plus prose) is valid and produces no version bump — use it for docs-only PRs that CI still gates.

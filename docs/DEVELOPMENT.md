@@ -239,7 +239,7 @@ Workflow:
 2. `npm run changeset` — choose patch/minor/major and a short summary.
 3. Commit the generated `.changeset/*.md` with the PR.
 4. CI fails PRs that change code without a changeset (docs-only may be exempt depending on CI rules).
-5. `npm run version` runs `changeset version` and `scripts/sync-versions.cjs`.
+5. `npm run version` runs `changeset version` and `scripts/sync-versions.cjs`, which writes the version to `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and the app's own entries in `src-tauri/Cargo.lock` and `package-lock.json`. The CI `check` job fails when any of the five version files disagrees with `package.json`; `node scripts/sync-versions.cjs` repairs it.
 6. Releases: push a `v*` tag (release workflow builds installers). See [RELEASE.md](./RELEASE.md).
 
 ---

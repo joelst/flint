@@ -133,6 +133,15 @@ jobs:
       - name: Markdown link check
         run: npm run verify:markdown-links
 
+      - name: Version files agree
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          if ! npm run verify:release -- "$VERSION" --channel=evaluation; then
+            echo "::error::A version file disagrees with package.json ($VERSION). Run 'node scripts/sync-versions.cjs' and commit the result."
+            exit 1
+          fi
+
       - name: Rust check
         working-directory: src-tauri
         run: cargo check
