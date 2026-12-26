@@ -12,6 +12,28 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { verifyReleaseMetadata } from './verify-release-metadata.cjs';
 
+/** Writes the files the checker reads; lock files follow their manifest unless a version is given. */
+function writeReleaseFixture(root, versions, endpoints = [CANONICAL_UPDATER_ENDPOINT]) {
+  const tauriDir = join(root, 'src-tauri');
+  mkdirSync(tauriDir, { recursive: true });
+  const npmLockVersion = versions.packageLock ?? versions.package;
+  writeFileSync(join(root, 'package.json'), JSON.stringify({ version: versions.package }));
+  writeFileSync(join(root, 'package-lock.json'), JSON.stringify({
+    name: 'flint',
+    version: npmLockVersion,
+    packages: { '': { name: 'flint', version: versions.packageLockEntry ?? npmLockVersion } },
+  }));
+  writeFileSync(join(tauriDir, 'tauri.conf.json'), JSON.stringify({
+    version: versions.tauri,
+    plugins: { updater: { endpoints } },
+  }));
+  writeFileSync(join(tauriDir, 'Cargo.toml'), `[package]\nname = "flint"\nversion = "${versions.cargo}"\n`);
+  writeFileSync(
+    join(tauriDir, 'Cargo.lock'),
+    `version = 4\n\n[[package]]\nname = "flint"\nversion = "${versions.cargoLock ?? versions.cargo}"\n`,
+  );
+}
+
 describe('release metadata validation', () => {
   it('accepts the release versions used by the workflow', () => {
     expect(isStrictSemver('0.7.0')).toBe(true);
@@ -52,15 +74,7 @@ describe('release metadata validation', () => {
   it('covers the checker filesystem and failure paths', () => {
     const root = mkdtempSync(join(tmpdir(), 'flint-release-'));
     const tauriDir = join(root, 'src-tauri');
-    mkdirSync(tauriDir);
-    const writeFixture = (versions, endpoints) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ version: versions.package }));
-      writeFileSync(join(tauriDir, 'tauri.conf.json'), JSON.stringify({
-        version: versions.tauri,
-        plugins: { updater: { endpoints } },
-      }));
-      writeFileSync(join(tauriDir, 'Cargo.toml'), `[package]\nname = "flint"\nversion = "${versions.cargo}"\n`);
-    };
+    const writeFixture = (versions, endpoints) => writeReleaseFixture(root, versions, endpoints);
     const log = { log: () => {}, error: () => {} };
     try {
       writeFixture(
@@ -91,6 +105,39 @@ describe('release metadata validation', () => {
         [CANONICAL_UPDATER_ENDPOINT, 'https://example.com/updates.json'],
       );
       expect(verifyReleaseMetadata(root, '0.7.0', 'evaluation', log)).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a lock file that disagrees with its manifest', () => {
+    const root = mkdtempSync(join(tmpdir(), 'flint-release-locks-'));
+    const errors = [];
+    const log = { log: () => {}, error: (message) => errors.push(message) };
+    const aligned = { package: '0.12.0', tauri: '0.12.0', cargo: '0.12.0' };
+    const check = (versions) => {
+      errors.length = 0;
+      writeReleaseFixture(root, versions);
+      return verifyReleaseMetadata(root, '0.12.0', 'evaluation', log);
+    };
+    try {
+      expect(check(aligned)).toBe(true);
+      expect(errors).toEqual([]);
+
+      // `cargo test --locked` fails on exactly this drift.
+      expect(check({ ...aligned, cargoLock: '0.11.0' })).toBe(false);
+      expect(errors).toEqual(['✗ cargo lock version is 0.11.0; expected 0.12.0']);
+
+      expect(check({ ...aligned, packageLock: '0.10.1', packageLockEntry: '0.12.0' })).toBe(false);
+      expect(errors).toEqual(['✗ package lock version is 0.10.1; expected 0.12.0']);
+
+      expect(check({ ...aligned, packageLockEntry: '0.10.1' })).toBe(false);
+      expect(errors).toEqual(['✗ package lock root package version is 0.10.1; expected 0.12.0']);
+
+      writeFileSync(join(root, 'src-tauri', 'Cargo.lock'), 'version = 4\n');
+      errors.length = 0;
+      expect(verifyReleaseMetadata(root, '0.12.0', 'evaluation', log)).toBe(false);
+      expect(errors).toEqual(['✗ could not read release metadata: Could not find the flint package in Cargo.lock']);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

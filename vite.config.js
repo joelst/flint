@@ -194,6 +194,8 @@ export default defineConfig(() => ({
         'sidecar/health-ring.js',
         'sidecar/cache-inventory.js',
         'scripts/release-metadata.cjs',
+        'scripts/version-files.cjs',
+        'scripts/sync-versions.cjs',
         'scripts/release-assets.cjs',
         'scripts/verify-release-assets.cjs',
         'scripts/verify-ipc-contracts.cjs',

@@ -17,22 +17,30 @@ const {
   normalizeVersion,
   validateReleaseInputs,
 } = require('./release-metadata.cjs');
+const {
+  readCargoLockVersion,
+  readCargoPackage,
+  readPackageLockVersions,
+} = require('./version-files.cjs');
 
 const root = path.resolve(__dirname, '..');
-function readJson(rootPath, relativePath) {
-  return JSON.parse(fs.readFileSync(path.join(rootPath, relativePath), 'utf8'));
+function readText(rootPath, relativePath) {
+  return fs.readFileSync(path.join(rootPath, relativePath), 'utf8');
 }
 
-function readCargoVersion(rootPath) {
-  const cargo = fs.readFileSync(path.join(rootPath, 'src-tauri', 'Cargo.toml'), 'utf8');
-  const packageStart = cargo.indexOf('[package]');
-  if (packageStart === -1) throw new Error('Could not find the Cargo package version');
-  const afterPackage = cargo.slice(packageStart + '[package]'.length);
-  const nextSection = afterPackage.search(/^\[[^\]]+\]\s*$/m);
-  const packageSection = nextSection === -1 ? afterPackage : afterPackage.slice(0, nextSection);
-  const match = packageSection.match(/^\s*version\s*=\s*"([^"]+)"/m);
-  if (!match) throw new Error('Could not find the Cargo package version');
-  return match[1];
+function readJson(rootPath, relativePath) {
+  return JSON.parse(readText(rootPath, relativePath));
+}
+
+/** The app's own versions from Cargo.toml and from the entry Cargo.lock records for it. */
+function readCargoVersions(rootPath) {
+  const cargoPackage = readCargoPackage(readText(rootPath, 'src-tauri/Cargo.toml'));
+  if (!cargoPackage || !cargoPackage.name || !cargoPackage.version) {
+    throw new Error('Could not find the Cargo package version');
+  }
+  const lockVersion = readCargoLockVersion(readText(rootPath, 'src-tauri/Cargo.lock'), cargoPackage.name);
+  if (lockVersion === null) throw new Error(`Could not find the ${cargoPackage.name} package in Cargo.lock`);
+  return { cargo: cargoPackage.version, cargoLock: lockVersion };
 }
 
 function verifyReleaseMetadata(rootPath, rawExpected, channel, log = console) {
@@ -44,21 +52,30 @@ function verifyReleaseMetadata(rootPath, rawExpected, channel, log = console) {
   }
 
   let tauriConfig;
-  let cargoVersion;
+  let cargoVersions;
   let packageVersion;
+  let packageLockVersions;
   try {
     tauriConfig = readJson(rootPath, 'src-tauri/tauri.conf.json');
     packageVersion = readJson(rootPath, 'package.json').version;
-    cargoVersion = readCargoVersion(rootPath);
+    cargoVersions = readCargoVersions(rootPath);
+    packageLockVersions = readPackageLockVersions(readJson(rootPath, 'package-lock.json'));
   } catch (error) {
     log.error(`✗ could not read release metadata: ${error.message}`);
     return false;
   }
+  // Cargo.lock is checked because `cargo --locked` fails when it names another version than Cargo.toml.
   const actual = {
     package: packageVersion,
     tauri: tauriConfig.version,
-    cargo: cargoVersion,
+    cargo: cargoVersions.cargo,
+    'cargo lock': cargoVersions.cargoLock,
+    'package lock': packageLockVersions.root,
   };
+  // Only a version the lock file records can disagree; older lock formats do not record one for the app.
+  if (packageLockVersions.workspace !== null) {
+    actual['package lock root package'] = packageLockVersions.workspace;
+  }
   let failed = false;
   for (const [source, version] of Object.entries(actual)) {
     if (version !== expected) {
