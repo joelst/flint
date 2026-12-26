@@ -207,6 +207,7 @@ export default defineConfig(() => ({
         'src/lib/non-generative-try-it.ts',
         'src/lib/request-snippets.ts',
         'src/lib/integrations.ts',
+        'src/lib/persist-gate.ts',
         'scripts/find-undeclared-identifiers.mjs',
       ],
       // Set just below the level the included files actually achieve, so the
