@@ -954,6 +954,35 @@ describe('gateway model-name routing', () => {
     expect((await send()).status).toBe(200);
   });
 
+  it('hands back a replay that is rejected again, untouched and uncapped, after exactly one retry', async () => {
+    // The first rejection (404 for the alias) is small enough to inspect. The second is not:
+    // a replayed response is streamed to the client, never held back for another look.
+    const rejectedAgain = JSON.stringify({
+      error: {
+        message: `Model not loaded: Model '${VARIANT}' must be loaded before inference`,
+        type: 'invalid_request_error',
+        detail: 'x'.repeat(2048),
+      },
+    });
+    await startVariantOnlyUpstream(() => rejectedAgain);
+    gateway = await startGateway({
+      maxBufferedResponse: 1024,
+      resolve: async id => (id === ALIAS ? { alias: ALIAS, variantId: null } : null),
+      // The load names a variant that the runtime then does not keep resident.
+      load: async () => VARIANT,
+    });
+
+    const res = await request(gateway.publicPort, '/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: ALIAS, messages: [{ role: 'user', content: 'hi' }] }),
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toBe(rejectedAgain);
+    expect(upstream.state.hits.map(hit => JSON.parse(hit.body).model)).toEqual([ALIAS, VARIANT]);
+  });
+
   it('books the variant it forwards, so the served build is the one kept busy', async () => {
     // Foundry serves only the exact variant id. A request the gateway rewrote is served by
     // that build, and only a booking under that id tells the owner which build is in use.
@@ -1602,17 +1631,25 @@ describe('gateway streaming', () => {
     expect(JSON.parse(res.body).error.type).toBe('invalid_request_error');
   });
 
-  it('accepts an undeclared body exactly at the configured cap', async () => {
-    const body = JSON.stringify({ model: 'm', pad: '' });
-    gateway = await startGateway({ maxBufferedBody: Buffer.byteLength(body) });
-    const res = await request(gateway.publicPort, '/v1/chat/completions', {
+  it('accepts an undeclared body exactly at the configured cap and refuses one byte more', async () => {
+    const exactBody = JSON.stringify({ model: 'm', pad: '' });
+    gateway = await startGateway({ maxBufferedBody: Buffer.byteLength(exactBody) });
+    const chunked = (body: string) => ({
       method: 'POST',
       headers: { 'content-type': 'application/json', 'transfer-encoding': 'chunked' },
       body,
     });
 
-    expect(res.status).toBe(400);
-    expect(upstream.state.hits.at(-1)?.body).toBe(body);
+    const exact = await request(gateway.publicPort, '/v1/chat/completions', chunked(exactBody));
+    expect(exact.status).toBe(400);
+    expect(upstream.state.hits.at(-1)?.body).toBe(exactBody);
+    const forwarded = upstream.state.hits.length;
+
+    const over = await request(
+      gateway.publicPort, '/v1/chat/completions', chunked(JSON.stringify({ model: 'm', pad: 'x' })),
+    );
+    expect(over.status).toBe(413);
+    expect(upstream.state.hits).toHaveLength(forwarded);
   });
 
   it('accepts a declared body exactly at the configured cap and refuses one byte more', async () => {
@@ -3873,10 +3910,13 @@ describe('gateway path policy', () => {
     '/v1/..%2fshutdown',
     '/v1/%2fshutdown',
     '/v1/models%5c..%5cshutdown',
+    '/v1/..\\shutdown',
+    '/v1/models\\..\\shutdown',
+    '/v1\\models',
     '/v1/../shutdown',
     '/v1/./models',
     '/v1/models/../../shutdown',
-  ])('refuses the encoded or dot-segment spelling %s', async (path) => {
+  ])('refuses the encoded, backslash or dot-segment spelling %s', async (path) => {
     gateway = await startGateway();
     const res = await get(path);
     expect(res.status).toBe(400);

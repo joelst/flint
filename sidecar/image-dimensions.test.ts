@@ -160,4 +160,14 @@ describe('parseImageDataUrl', () => {
     expect(parseImageDataUrl(pngDataUrl(10_000, 10_000)))
       .toEqual({ ok: false, reason: 'pixels', width: 10_000, height: 10_000 });
   });
+
+  it('admits a data URL exactly at the length cap and refuses one character more', () => {
+    // A real PNG header followed by base64 zero bits, so only the length differs.
+    const header = pngDataUrl(1, 1);
+    const sized = (chars: number) => header + 'A'.repeat(chars - header.length);
+    expect(sized(MAX_IMAGE_DATA_URL_CHARS)).toHaveLength(MAX_IMAGE_DATA_URL_CHARS);
+    expect(parseImageDataUrl(sized(MAX_IMAGE_DATA_URL_CHARS)))
+      .toMatchObject({ ok: true, format: 'png', width: 1, height: 1 });
+    expect(parseImageDataUrl(sized(MAX_IMAGE_DATA_URL_CHARS + 1))).toEqual({ ok: false, reason: 'size' });
+  });
 });

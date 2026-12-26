@@ -29,4 +29,10 @@ describe('web blocklist', () => {
     expect(parsed.rejected).toEqual(malformed);
     expect(parsed.hosts).toEqual(['example.com', 'sub.example.com', 'notexample.com']);
   });
+
+  it('accepts a 63-character label and rejects a 64-character one', () => {
+    const longest = 'a'.repeat(63);
+    expect(canonicalBlockHost(`${longest}.example.com`)).toBe(`${longest}.example.com`);
+    expect(canonicalBlockHost(`${longest}a.example.com`)).toBeNull();
+  });
 });

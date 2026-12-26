@@ -20,7 +20,7 @@ Flint prefers the packaged Node on launch (About shows `bundled` vs `PATH`) and 
 
 The sidebar is grouped by workflow:
 
-- **Build** — Playground (Chat/Voice), Model Arena Quick Compare, and an opt-in **Benchmark Preview**
+- **Build** — Playground (Chat/Voice), Model Arena, and an opt-in **Benchmark Preview**
 - **Discover** — Models
 - **Operate** — Monitor, Diagnostics, Integrations
 - **Manage** — Settings and Help
@@ -56,9 +56,19 @@ The sidebar is grouped by workflow:
 - Update badges: newer catalog versions for the **same** acceleration track (CPU/GPU/NPU), not cross-grade noise.
 - Listing/refreshing the catalog contacts Microsoft's Foundry Local model catalog over the network (separate from inference, which stays local). Flint checks it on startup by default; disable **Settings → Startup → "Check model catalog on startup"** to skip recommendations and configured model preloads for that launch. **Refresh catalog** later populates the Models view but does not replay startup-only work. Accelerator setup is separate: Flint runs it automatically at startup, and Foundry Local may download execution-provider components when needed. **Recheck Providers** on the Models page asks Foundry Local to register each execution provider that is not registered. CUDA and WebGPU are downloaded into Flint's own cache, so for those two it removes the cached copy first and Foundry Local downloads a new one. The other providers (QNN, OpenVINO, DirectML, NvTensorRTRTX) come from Windows ML or the runtime and have no Flint cache; Recheck only registers them again, which can still fetch their package. When every provider is already registered, it does nothing. A CUDA or WebGPU cache whose files are still loaded, so Windows will not delete them, is left in place and not downloaded again. The status line names any provider that is still not registered afterward. Model actions such as download or import may also require network access or refresh the catalog afterward.
 
+### NVIDIA CUDA prerequisite (Windows x64)
+
+CUDA acceleration on Windows x64 needs a **separate CUDA 12 toolkit and cuDNN 9 install**. Foundry Local's CUDA provider no longer ships either, and neither does Flint's installer. Flint looks for the CUDA 12 `bin` directory in this order and uses the first that exists:
+
+1. `%CUDA_PATH%\bin`, when `CUDA_PATH` names CUDA 12 (a custom root without a version also qualifies)
+2. `%CUDA_PATH_V12_*%\bin`
+3. `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.*\bin`, newest version first
+
+Put the cuDNN 9 DLLs in that `bin` directory. A machine with only CUDA 13 does not satisfy this. When no directory is found, Flint does not register CUDA, CUDA variants cannot load, and CPU variants keep working. Startup reports it in the status line and the app log as `CUDAExecutionProvider (CUDA 12 runtime directory was not found. Install CUDA 12 with cuDNN 9 in that bin directory before using the CUDA execution provider.)`. Install them, then restart Flint so it reads the new environment.
+
 ### CUDA allocator load failures
 
-If CUDA never registered, start with
+If CUDA never registered, first check the prerequisite above, then
 [Windows accelerator download troubleshooting](./ADMIN.md#troubleshoot-windows-accelerator-downloads).
 
 If loading a CUDA variant reports **CUDA could not initialize a GPU allocator**
@@ -220,7 +230,7 @@ On Windows, **Settings → About** checks the stable release channel. Checking i
 
 ### Model Arena
 
-- **Quick Compare**: pick 2–3 models or variants, send one prompt, and watch results stream live into side-by-side cards. Each result shows the served variant, execution provider, and run status. **Stop** prevents further slots from starting and stops showing new output for the active slot, but generation has no native abort API — the sidecar keeps draining it in the background and it may run to completion; text already streamed is kept.
+- Pick 2–3 models or variants, send one prompt, and watch results stream live into side-by-side cards. Each result shows the served variant, execution provider, and run status. **Stop** prevents further slots from starting and stops showing new output for the active slot, but generation has no native abort API — the sidecar keeps draining it in the background and it may run to completion; text already streamed is kept.
 - Useful before downloading large weights.
 - **Benchmark Preview** (opt-in, off by default — enable under Settings): a separate, repeatable multi-model benchmark. A suite holds up to 3 models and its cases (a prompt each, or a JSONL file that can also carry multi-message cases). Optional temperature from 0 to 2, max tokens, one warmup, and 1–20 repeats are part of the definition, which stays available after the first run and can be collapsed. Targets and each case are listed under their own headings; a case expands to its prompt or messages, including each message's role and text. Edit is only available before any run; duplicate the suite to change what a later run measures. Delete asks for confirmation, removes the suite and any saved runs, and cannot be undone. An optional expected answer is stored and not scored. A run is persisted and resumable. **Stop** prevents further cases from starting; a model already generating may finish, and Flint only records a result it durably saved. When the run is no longer active, each measured case shows response time (the full call, not time to first token), token counts, the served variant, and the response. The formatted view shows an unfinished Qwen3 or QwQ reply that never closed its think tag as the thought; Raw and copy keep the stored text. Warmups are listed separately and are not part of the timing summary.
 
@@ -237,7 +247,7 @@ On Windows, **Settings → About** checks the stable release channel. Checking i
 | **Client / Integrations URL** | Usually **`http://127.0.0.1:<port>/v1`**; WSL NAT clients use the Windows host address from the manual setup below. |
 | **WSL clients** (Settings → Network) | One-click **mirrored networking** lets tools running inside WSL2 use the usual loopback URL; NAT users can follow the manual setup below. |
 
-After changing port or bind: **Apply & restart** (or Apply if the service is stopped, then Start in Diagnostics). Non-loopback bind asks for confirmation — it can expose the service on your network.
+After changing port or bind: **Apply & restart** (or Apply if the service is stopped, then Start in Diagnostics). Non-loopback bind asks for confirmation — it can expose the service on your network. The endpoint has no authentication or API key: anyone who can reach the port can send requests to your loaded models. Flint loads a downloaded model on request only for callers connecting from a loopback address, so a remote caller cannot make it load one. Keep the bind on `127.0.0.1` unless the network is trusted.
 
 On a loopback bind (`127.0.0.1`, `::1`, `localhost`) the service answers only requests addressed to `localhost`, a `127.x.x.x` address or `[::1]`. Any other Host name gets `421 Misdirected Request`, which stops a web page that points its own domain at your computer from using the endpoint. Only the name is checked, not the port. A reverse proxy or tunnel that forwards a public name to a loopback-bound Flint must rewrite the Host header to a loopback name. A non-loopback bind has no sign-in: any machine that can reach the port can use the endpoint under any Host name. Flint starts a model on demand only for a request that comes from this computer and is addressed to a loopback name.
 
@@ -257,7 +267,7 @@ Press **`?`** in the app for the full list (views, new chat, send, push-to-talk,
 
 | | CLI | Flint |
 |---|---|---|
-| Model surface | Practical subset for terminal flows | Broader **SDK catalog** + acceleration variants |
+| Model surface | The CLI's model list | The **SDK catalog** + acceleration variants, plus your own ONNX GenAI folders |
 | Wrapper | Often DIY for a full app | Flint **is** the control plane |
 | External tools | You wire the OpenAI-compatible service | Start service + Integrations snippets |
 
@@ -289,6 +299,26 @@ Because macOS builds are not signed with an Apple Developer ID certificate, down
 ### Recommended: Install via CLI (bypasses quarantine)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash
+```
+
+`scripts/install-macos.sh` needs an Apple Silicon Mac on macOS 14 or later and uses only tools macOS ships. It:
+
+- installs the **latest stable release** (GitHub's `releases/latest`, which excludes drafts and prereleases). It installs a prerelease, or any other release, only when you name its tag with `--version <tag>` or `FLINT_VERSION=<tag>`, and it says when that tag is a prerelease.
+- downloads the release's `Flint_aarch64.app.tar.gz` over HTTPS only, from `https://github.com/joelst/flint/releases/download/`, and compares its SHA-256 with the `digest` GitHub publishes for that asset. On a mismatch it installs nothing and removes the download. When GitHub publishes no digest for the asset, it stops before downloading.
+- copies `Flint.app` into `/Applications` (`FLINT_INSTALL_DIR` names another existing, writable folder), replacing an existing copy, then runs `xattr -cr` on it.
+- sends `GITHUB_TOKEN`, when set, with its GitHub API requests only (to raise the anonymous rate limit), never with the download.
+
+What it does not verify:
+
+- The minisign signature (`Flint_aarch64.app.tar.gz.sig`) that Flint's in-app updater checks. The digest is GitHub's record of the file uploaded to the release: it catches a corrupted or altered download, not a file published to the release by someone with release access. Authenticity rests on who can publish releases to `joelst/flint`.
+- The script itself. The one-liner runs whatever `scripts/install-macos.sh` is on the `main` branch at that moment.
+
+To read the script before it runs, download it, read it, then run it (`--version <tag>` names a release; piped, pass it as `curl -fsSL <script URL> | bash -s -- --version <tag>`):
+
+```bash
+curl -fsSLo install-macos.sh https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh
+less install-macos.sh
+bash install-macos.sh
 ```
 
 ### Manual DMG installation:

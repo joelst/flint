@@ -26,7 +26,7 @@ import {
 } from './ipc-contracts';
 import {
   evaluateNodeProbe,
-  buildNodeMissingMessage,
+  formatSidecarStartupFailure,
   pickBestNodePreflightFailure,
   type NodePreflightFailure,
   type NodePreflightResult,
@@ -61,8 +61,7 @@ export type {
 
 export { SIDECAR_PROTOCOL_VERSION };
 export {
-  MIN_NODE_VERSION,
-  formatNodeVersion,
+  describeNodeRuntimeForAbout,
   type NodePreflightResult,
 } from './node-runtime';
 export {
@@ -231,41 +230,13 @@ function formatStartupFailure(
   closeData: any,
   commandError: string | null
 ): string {
-  const combined = [commandError, ...stderrLines].filter(Boolean).join(' ');
-  const lower = combined.toLowerCase();
-  if (
-    lower.includes('enoent') ||
-    lower.includes('not found') ||
-    lower.includes('is not recognized') ||
-    lower.includes('program not found') ||
-    lower.includes('failed to find sidecar') ||
-    lower.includes('sidecar binary')
-  ) {
-    return buildNodeMissingMessage(undefined, {
-      bundledOnly: activeNodeMode === 'bundled',
-      tried: activeNodeMode ? [activeNodeMode] : ['bundled', 'path'],
-    });
-  }
-
-  const details: string[] = [`stdout listener fired: ${stdoutEventFired}`];
-
-  if (commandError) {
-    details.push(`shell error: ${commandError}`);
-  }
-
-  if (closeData) {
-    details.push(`exit code: ${closeData.code ?? 'unknown'}`);
-    if (closeData.signal) {
-      details.push(`signal: ${closeData.signal}`);
-    }
-  }
-
-  const lastStderr = stderrLines.at(-1);
-  if (lastStderr) {
-    details.push(`last stderr: ${lastStderr}`);
-  }
-
-  return `Sidecar did not emit ready signal (${details.join(', ')})`;
+  return formatSidecarStartupFailure({
+    stdoutEventFired,
+    stderrLines,
+    closeData,
+    commandError,
+    activeNodeMode,
+  });
 }
 
 function readNodeRuntimePreference(): ReturnType<typeof parseNodeRuntimePreference> {

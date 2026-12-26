@@ -10,15 +10,15 @@ For signed release pipeline setup, see [RELEASE.md](./RELEASE.md).
 
 ## Prerequisites
 
-- **Node.js 22+** + npm (needed to *build* Flint; release installers **bundle** a Node binary for the sidecar — Spike A)
+- **Node.js 22+** + npm (needed to *build* Flint; release installers **bundle** a Node binary for the sidecar)
 - **Rust** + Cargo (Tauri)
-- Windows: Visual Studio Build Tools / MSVC for native builds (use `build-local.ps1` if `cl.exe` / SignTool paths need wiring)
+- Windows: Visual Studio Build Tools / MSVC for native builds; run Cargo and Tauri from a Developer PowerShell for Visual Studio (or any shell with `cl.exe` and the Windows SDK on PATH), otherwise the build stops with "cannot find cl.exe"
 
-`npm install` runs the Foundry Local SDK install script, which downloads the ONNX Runtime / ORT-GenAI libraries into `node_modules/foundry-local-sdk/prebuilds/<platform>/`, next to the `foundry_local` native the package itself ships. Release builds also run `npm run ensure:foundry` so missing native assets fail before packaging. In CI, `npm run ci:deps` restores `runtime/foundry-native-cache` into that directory before the install script runs; the cache records the SDK and runtime versions it was saved from and a restore that does not match them is refused.
+`npm install` runs the Foundry Local SDK install script, which downloads the ONNX Runtime / ORT-GenAI libraries into `node_modules/foundry-local-sdk/prebuilds/<platform>/`, next to the `foundry_local` native the package itself ships. Release builds also run `npm run ensure:foundry` so missing native assets fail before packaging. In the CI workflow, `npm run ci:deps` restores `runtime/foundry-native-cache` into that directory before the install script runs; the cache records the SDK and runtime versions it was saved from and a restore that does not match them is refused. The release workflow restores no caches: a signed build must not contain a binary that an earlier run could have written to a cache. `scripts/release-workflow-caches.test.js` guards that: no line of `release.yml` may mention a cache except `package-manager-cache: false`, every `setup-node` step must set that input (`setup-node` otherwise restores an npm cache whenever `package.json` names npm in `packageManager` or `devEngines.packageManager`), and the workflow may use only the actions the test lists, so an action whose defaults cache is read before it is added.
 
 `npm ci --ignore-scripts` skips that download, and `npm ci` replaces `node_modules`, discarding any native payload already in `node_modules/foundry-local-sdk/prebuilds/`. After either, run `npm run ensure:foundry` to restore it. On macOS the check also reads the ONNX Runtime dylib's Mach-O install-name version, so a payload left from an older SDK is rejected rather than reused.
 
-### Bundled Node runtime (Spike A)
+### Bundled Node runtime
 
 End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node`), so PATH Node is not required when the package is complete.
 
@@ -26,7 +26,7 @@ End-user installers ship Node as a Tauri **externalBin** sidecar (`binaries/node
 |---|---|
 | Stage script | `npm run ensure:node` → `scripts/ensure-bundled-node.cjs` |
 | Binary (gitignored) | `src-tauri/binaries/node-<target-triple>[.exe]` |
-| Version pin | `NODE_BUNDLE_VERSION` (default `26.15.1`) or `src-tauri/binaries/node-<target-triple>.VERSION` after stage |
+| Version and archive hashes | `scripts/node-bundle-pins.json`. `NODE_BUNDLE_VERSION` picks another version only when that file pins it. `src-tauri/binaries/node-<target-triple>.VERSION` records the staged version and `.SHA256` the pinned archive digest it was staged from; a stage whose version or digest differs from the pin, or that has no digest, is downloaded and verified again |
 | App selection | Prefer bundled → fall back to PATH `node` (dev) |
 | Override (build-time) | `VITE_FLINT_NODE_RUNTIME=auto\|bundled\|path` |
 
@@ -35,14 +35,24 @@ Dev without staging still works if Node 22+ is on PATH. For release/dogfood of �
 ```bash
 npm run ensure:node
 npm run smoke:node
-# Windows local: use build-local.ps1 so cl.exe / SignTool are on PATH
+# Windows local: run this from a Developer PowerShell for Visual Studio so cl.exe is on PATH
 npm run tauri:build:local
 npm run verify:bundle
 ```
 
 Spike A (2026-08-10): MSI ~**54 MB** / NSIS ~**38 MB** with bundled Node (~+30 / +20 MB vs pre-spike 0.3.1 artifacts). Details: [spikes/node-bundle-spike.md](./spikes/node-bundle-spike.md).
 
-**CI:** `cargo check` and Tauri builds require `src-tauri/binaries/node-<triple>` to exist (`externalBin`) and `npm run stage:koffi` to create the native-binding resource tree. Workflows run `npm run ci:deps` (not plain `npm ci`) so the Foundry native cache is restored before staging Node. Before running Cargo directly, stage both Node and koffi; `tauri dev` and `tauri build` stage koffi automatically.
+**CI:** `cargo check` and Tauri builds require `src-tauri/binaries/node-<triple>` to exist (`externalBin`) and `npm run stage:koffi` to create the native-binding resource tree. Build workflows run `npm run ci:deps` (not plain `npm ci`) so the Foundry native cache is restored before staging Node. The version workflow is the exception: it installs with `npm ci --ignore-scripts` because it stages and builds nothing and its Changesets step runs with `GITHUB_TOKEN`, so no dependency install script may run beside that token. Before running Cargo directly, stage both Node and koffi; `tauri dev` and `tauri build` stage koffi automatically.
+
+**Workflow actions:** Pin every `uses:` in `.github/workflows/` to a full commit SHA with a trailing version comment (`# v7.0.1`). `dtolnay/rust-toolchain` otherwise selects the toolchain from the ref name, so a SHA pin needs an explicit `toolchain:` input. `.github/dependabot.yml` opens one grouped weekly pull request for the `github-actions` ecosystem to move the pins.
+
+**Integrity:** `ensure:node` extracts an archive only when its SHA-256 equals the digest committed for it in `scripts/node-bundle-pins.json`. nodejs.org serves `SHASUMS256.txt` from the same origin as the archive, so it is only compared with the pin. A version with no pin, an archive that differs from its pin, and a `SHASUMS256.txt` that disagrees with the pin are each refused with a message naming the file. A binary already staged for the pinned version is skipped without being hashed again; `npm run ensure:node -- --force` downloads and verifies it again.
+
+**Bumping the bundled Node:**
+
+1. Run `npm run ensure:node -- --update-pins <version>` (for example `26.16.0`). It downloads all six archives, hashes them, and rewrites `scripts/node-bundle-pins.json` only when every hash equals the one `SHASUMS256.txt` lists. Both come from nodejs.org, so before committing, check the new digests against the GPG-signed `https://nodejs.org/dist/v<version>/SHASUMS256.txt.asc` (`gpg --verify SHASUMS256.txt.asc` with the keys from [nodejs/release-keys](https://github.com/nodejs/release-keys)).
+2. Change `v<version>` in the two `bundled-node-…` cache keys in `ci.yml`. `scripts/ensure-bundled-node.test.js` fails until they match the pinned version.
+3. Update any doc that names the old version, run `npm run ensure:node -- --force` and `npm run smoke:node`, and add a changeset.
 
 On Windows x64, the staging tests also load the real native binding from an
 isolated flattened resource tree without `node_modules` or `NODE_PATH`.
@@ -79,6 +89,7 @@ Supported Foundry core layouts today: `win32-x64`, `win32-arm64`, `linux-x64`, `
 | `npm run tauri:build:local:version -- <semver>` | Build an unsigned local package with a temporary app version override; tracked version files are unchanged |
 | `npm run verify:bundle` | Post-build bundle resource check |
 | `npm run verify:release -- 0.9.0 --channel=stable` | Verify package/Tauri/Cargo versions and stable-channel metadata |
+| `npm run verify:release-assets -- --tag v0.12.0` | Verify a draft GitHub release: asset inventory, upload digests, `latest.json`, and every updater signature against the key in the app. Needs `gh` with write access to see drafts; the release workflow runs it automatically. See [RELEASE.md](./RELEASE.md#4-test-the-pipeline) |
 | `npm run run:built` | Launch a release build without installing MSI |
 | `cd src-tauri && cargo check` | Rust/Tauri compile check |
 
@@ -150,7 +161,7 @@ shared hotspots, and the `npm run verify:ipc-contracts` check.
 
 Direct use of `foundry-local-sdk` from the Svelte frontend hits bundling limits (Node core modules externalized; native prebuilts/DLL resolution). The JS sidecar is the current production path for all Foundry integration.
 
-**Spike A (in progress):** ship a **bundled Node** binary via Tauri `externalBin` so end users need not install Node. A full Rust Foundry bridge remains the longer-term path to remove the Node process entirely.
+Release installers ship a **bundled Node** binary via Tauri `externalBin`, so end users need not install Node ([details](#bundled-node-runtime)). A full Rust Foundry bridge remains the longer-term path to remove the Node process entirely.
 
 The sidecar emits `{ "ready": true }` after listener setup and lazy-loads the SDK
 on first `init`. Rust resolves the trusted packaged resource path, configures
@@ -269,12 +280,13 @@ To refresh them:
    `package.json`. Set it to the next release (currently `0.11.0`) in the same
    terminal that starts the dev build, before Vite starts. That does not change
    `package.json`, `src-tauri/tauri.conf.json`, or `src-tauri/Cargo.toml`.
-   On Windows, also enable WebView2's remote debugging port so its content can be
-   driven over the Chrome DevTools Protocol (CDP):
+   On Windows, from a Developer PowerShell for Visual Studio, also enable
+   WebView2's remote debugging port so its content can be driven over the
+   Chrome DevTools Protocol (CDP):
    ```powershell
    $env:VITE_FLINT_BUILD_VERSION = "0.11.0"
    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
-   .\build-local.ps1 -Command "npm run tauri dev"
+   npm run tauri dev
    ```
    On macOS, run `VITE_FLINT_BUILD_VERSION=0.11.0 npm run tauri dev`. The terminal
    that invokes the capture script needs Accessibility and Screen Recording
@@ -312,7 +324,7 @@ Empirical co-residency / HTTP routing tests for multi-model load:
 ## UI / state conventions
 
 - Svelte 5 runes (`$state`, `$derived`, `$effect`) in `+page.svelte`.
-- Chat persistence: `localStorage` key `flint-chat-persist`.
+- Conversations persist in `localStorage` key `flint-conversations-v2`; `flint-chat-persist` holds app settings and the pre-v2 thread frozen at launch (see [Conversations and storage](../.github/copilot-instructions.md#conversations-and-storage)).
 - STT/vision filtering is metadata-driven (`task`, `capabilities`, aliases) — avoid hardcoded model family lists.
 - Diagnostics and Integrations surface the local OpenAI-compatible endpoint; keep them aligned with sidecar service state.
 

@@ -2,7 +2,7 @@ name: Version
 
 on:
   push:
-    branches: [main, master, mvp-0.3]
+    branches: [main, master]
   workflow_dispatch:
 
 # Allow the changesets action to create PRs
@@ -14,22 +14,26 @@ jobs:
   version:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Full history is needed for changeset detection
           fetch-depth: 0
+          # changesets/action writes its own ~/.netrc credential for git, so the checkout keeps none
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
 
+      # This job needs only the Changesets CLI, and it hands a write-scoped GITHUB_TOKEN to that CLI
+      # below, so no dependency install script may run here: one could change the CLI first.
       - name: Install dependencies
-        run: npm run ci:deps
+        run: npm ci --ignore-scripts
 
       - name: Create or update Version Packages PR
-        uses: changesets/action@v1
+        uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
         with:
           # This runs on merge of the version PR and on pushes that need a new version bump PR.
           # It will:

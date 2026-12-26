@@ -13,21 +13,24 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache cargo
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -54,7 +57,7 @@ jobs:
             patchelf
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -70,12 +73,12 @@ jobs:
 
       # Tauri externalBin (binaries/node) is required even for cargo check.
       - name: Cache bundled Node binary
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             src-tauri/binaries
             runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
+          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs', 'scripts/node-bundle-pins.json') }}
 
       - name: Stage bundled Node (externalBin)
         run: npm run ensure:node
@@ -144,18 +147,19 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -180,30 +184,33 @@ jobs:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           cache: 'npm'
 
       - name: Setup Rust (Windows)
         if: matrix.os == 'windows-latest'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: x86_64-pc-windows-msvc
 
       - name: Setup Rust (macOS)
         if: matrix.os == 'macos-latest'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Foundry native payload
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: runtime/foundry-native-cache
           # Exact lockfile only. A prefix fallback once restored another SDK's runtime into the
@@ -218,18 +225,24 @@ jobs:
         run: node scripts/hydrate-foundry-native.cjs --save
 
       - name: Cache bundled Node binary
-        uses: actions/cache@v5.1.0
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             src-tauri/binaries
             runtime/node-staging
-          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs') }}
+          key: bundled-node-${{ runner.os }}-${{ runner.arch }}-v26.15.1-${{ hashFiles('scripts/ensure-bundled-node.cjs', 'scripts/node-bundle-pins.json') }}
 
       - name: Stage bundled Node (externalBin)
         run: npm run ensure:node
 
       - name: Stage koffi native resources
         run: npm run stage:koffi
+
+      # The Linux job runs the suite with coverage but skips every Windows-only case, including
+      # the ones that load the real native core, so no other CI leg ran them.
+      - name: Run tests (Windows)
+        if: matrix.os == 'windows-latest'
+        run: npm test
 
       # Packaging prerequisites and a real sidecar-runtime smoke. These catch the
       # class of bug that only shows up in an installed build, which is invisible
@@ -241,25 +254,42 @@ jobs:
         run: npm run smoke:node
 
       - name: Build Tauri (debug for CI speed)
-        uses: tauri-apps/tauri-action@v0
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
         with:
           # Build debug to keep CI fast; release on tags
+          # --no-sign also skips updater signing, so this build holds no signing key
           args: --debug --no-sign
 
       - name: Runtime smoke (Windows debug exe)
         if: matrix.os == 'windows-latest'
         run: npm run smoke:runtime
 
+      # On the hosted runner the WebView2 accessibility tree sometimes never appears. The attempt then
+      # fails after its 60 s deadline (run 51552596663: "The Models navigation button was not
+      # accessible"; run 51672782958 failed at the same step) and passes when re-run. One more attempt
+      # in a fresh process, with an annotation, so a pass after a retry is visible and a second
+      # failure still fails the job.
       - name: Settings GUI smoke (Windows debug exe)
         if: matrix.os == 'windows-latest'
         timeout-minutes: 5
-        run: npm run smoke:gui:windows
+        shell: pwsh
+        run: |
+          npm run smoke:gui:windows
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host '::warning title=Settings GUI smoke retried::The first attempt failed and the smoke ran again. A pass after this does not rule out an intermittent startup hang; read the first attempt above.'
+            npm run smoke:gui:windows
+            exit $LASTEXITCODE
+          }
+
+      # `cargo check` only type-checks. The runtime supervisor, transport and web-tool
+      # host have unit tests that must run on the shipping targets (cfg(windows) and
+      # cfg(unix) branches differ). --locked also fails on Cargo.lock drift.
+      - name: Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --locked
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.os }}-debug
           path: |
