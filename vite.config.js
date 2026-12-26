@@ -200,6 +200,7 @@ export default defineConfig(() => ({
         'scripts/verify-markdown-links.cjs',
         'scripts/smoke-env.cjs',
         'scripts/stage-koffi-native.cjs',
+        'scripts/ensure-bundled-node.cjs',
         'sidecar/non-generative-requests.js',
         'src/lib/non-generative-try-it.ts',
         'src/lib/request-snippets.ts',
