@@ -39,10 +39,10 @@ jobs:
           # It will:
           #   1. Run `npm run version` which calls `changeset version && sync script`
           #   2. The action then commits the version bumps or opens a PR titled "Version Packages"
-          version: npm run version
-          commit: 'chore: bump versions for release'
-          title: 'chore: version packages'
+          version-script: npm run version
+          commit-message: 'chore: bump versions for release'
+          pr-title: 'chore: version packages'
           # Optional: create a tag when the version PR is merged (uncomment if desired)
-          # createGithubReleases: false   # we keep tag-driven releases for now
+          # create-github-releases: false   # we keep tag-driven releases for now
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
