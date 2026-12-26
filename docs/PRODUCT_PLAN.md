@@ -1089,7 +1089,7 @@ completion or cancellation is established.
 
 ### Wave 7 — Packaged smoke and dogfood
 
-- CI (Windows): after the debug Tauri build, `FLINT_RUNTIME_SMOKE=1` launches `Flint.exe` and exits 0 when the sidecar phase is `ready` (`npm run smoke:runtime`). Does not load a model.
+- CI (Windows): after the debug Tauri build, `FLINT_RUNTIME_SMOKE=1` launches `Flint.exe` with every PATH directory that holds `node` removed, and exits 0 when the sidecar phase is `ready` (`npm run smoke:runtime`), so only the packaged Node can have started it. Does not load a model.
 - Process still required: signed clean-machine install, download/load/chat/stop/quit/relaunch. macOS: recorded `install-macos.sh` boot as evaluation evidence.
 
 ### Wave 8 — Stable updater channel
