@@ -21,7 +21,7 @@ Facts only — no history. Record what is true now; `git log` and `CHANGELOG.md`
 - Sidecar protocol is JSON-lines; new commands update `src/lib/sdk.ts` (and IPC contracts if needed) **and** `sidecar/foundry-sidecar-main.js`. In the sidecar a command must be added in **three** places — `KNOWN_COMMANDS`, `FIELD_TYPES`, `COMMAND_SCHEMA` — plus any extra checks at the end of `validateCommand`.
 - SPA/client-only only — no SSR assumptions.
 - Keep Tauri resources in sync (`src-tauri/tauri.conf.json` + `scripts/verify-bundle.cjs`).
-- Extract logic into pure `src/lib/*.ts` modules with tests rather than testing `+page.svelte`, which is `@ts-nocheck` and unverified by the compiler — a stale call site there produces no error.
+- Extract logic into pure `src/lib/*.ts` modules with tests rather than testing `+page.svelte`, which is `@ts-nocheck` and unverified by the compiler. A name it reads without declaring fails `scripts/find-undeclared-identifiers.test.js`, which checks every `@ts-nocheck` component; a stale signature or property still produces no error.
 - A new guard's test is not trusted until it has been seen to **fail**: revert the guard, confirm red, restore. Several guards here passed for the wrong reason until checked this way.
 - Coverage is gated over an opt-in `coverage.include` list in `vite.config.js`; add each new pure module or it is ungated.
 

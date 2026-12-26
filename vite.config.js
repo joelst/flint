@@ -203,6 +203,7 @@ export default defineConfig(() => ({
         'src/lib/non-generative-try-it.ts',
         'src/lib/request-snippets.ts',
         'src/lib/integrations.ts',
+        'scripts/find-undeclared-identifiers.mjs',
       ],
       // Set just below the level the included files actually achieve, so the
       // gate catches regressions instead of rubber-stamping them. Raise these
