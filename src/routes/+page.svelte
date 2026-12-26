@@ -55,8 +55,7 @@
     getCacheInventory,
     pollPoolStatus,
     ensureNodeRuntime,
-    formatNodeVersion,
-    MIN_NODE_VERSION,
+    describeNodeRuntimeForAbout,
     inspectModelFolder,
     importModelFolder,
     linkModelFolder,
@@ -706,17 +705,9 @@
 
   async function refreshNodeAboutLine() {
     try {
-      const r = await ensureNodeRuntime();
-      if (r.ok) {
-        const mode = r.mode === "bundled" ? "bundled" : r.mode === "path" ? "PATH" : "";
-        nodeVersionLabel = mode ? `${r.version.raw} (${mode})` : r.version.raw;
-        nodeVersionOk = true;
-      } else {
-        nodeVersionLabel = r.found?.raw
-          ? `${r.found.raw} (need ${formatNodeVersion(MIN_NODE_VERSION)}+)`
-          : `Not found (need ${formatNodeVersion(MIN_NODE_VERSION)}+; bundled or PATH)`;
-        nodeVersionOk = false;
-      }
+      const about = describeNodeRuntimeForAbout(await ensureNodeRuntime());
+      nodeVersionLabel = about.label;
+      nodeVersionOk = about.ok;
     } catch {
       nodeVersionLabel = "Unknown";
       nodeVersionOk = null;
