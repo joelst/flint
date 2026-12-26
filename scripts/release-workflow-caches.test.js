@@ -27,13 +27,18 @@ function cachingLines(text) {
   return codeLines(text).filter((line) => /cache/i.test(line) && !switchOff.test(line));
 }
 
-// Every distinct action a workflow uses, lower-cased and without its version, in any spelling of `uses:` (quoted, inside a
-// flow mapping). A local action or a Docker image shows up under its own name, so it is never listed by accident.
+// Every distinct action a workflow uses, lower-cased and without its version, in any spelling of the `uses` key: quoted, with
+// a space before the colon, inside a flow mapping. A local action or a Docker image shows up under its own name, so it is
+// never listed by accident. A line that mentions `uses` without a readable value (the value on the next line, a sentence in
+// a `run:` step) is listed as `unreadable uses: <line>`, so it fails the comparison with the known list instead of passing it.
 function actionsUsed(text) {
   const names = new Set();
   for (const line of codeLines(text)) {
-    const found = /\buses:\s*["']?([^\s"'#,}]+)/i.exec(line);
-    if (found) names.add(found[1].split('@')[0].toLowerCase());
+    if (!/\buses\b/i.test(line)) continue;
+    const keys = [...line.matchAll(/(?:^|[\s{,])["']?uses["']?\s*:\s*["']?([^\s"'#,}]*)/gi)];
+    const values = keys.map((key) => key[1]).filter(Boolean);
+    if (values.length === 0 || values.length < keys.length) names.add(`unreadable uses: ${line.trim()}`);
+    for (const value of values) names.add(value.split('@')[0].toLowerCase());
   }
   return [...names].sort();
 }
@@ -143,9 +148,13 @@ describe('release workflow caches', () => {
       '        env:',
       '          package-manager-cache: false',
       '      - { uses: actions/setup-node@v7, with: { node-version: "22" } }',
+      '      - name: Quoted key, switched off',
+      "        'uses': actions/setup-node@v7",
+      '        with:',
+      '          package-manager-cache: false',
       '      # uses: actions/setup-node@v7 in a comment is not a step',
     ].join('\n');
-    expect(setupNodeStepsWithAutomaticCache(sample)).toEqual([9, 16, 28, 36, 39]);
+    expect(setupNodeStepsWithAutomaticCache(sample)).toEqual([9, 16, 28, 36, 39, 41]);
   });
 
   it('lists the actions a workflow uses', () => {
@@ -155,15 +164,33 @@ describe('release workflow caches', () => {
       "      - { uses: 'azure/login@v2', with: { client-id: x } }",
       '      - uses: ./.github/actions/local',
       '      - uses: docker://alpine:3',
+      "      - 'uses': actions/setup-go@master",
+      '      - "uses" : actions/setup-java@v4',
+      "      - { 'uses': azure/functions-action@v1, with: { app-name: x } }",
+      '      - {uses: actions/setup-ruby@v1}',
+      '      - {name: x,uses: actions/setup-elixir@v1}',
+      "      - { uses: actions/setup-dotnet@v4, with: { 'uses': } }",
+      '      - uses:',
+      '          actions/setup-python@v5',
+      '      - run: echo "this step uses npm"',
       '      # uses: actions/cache@v5 in a comment',
-      '      - run: echo reuses: nothing',
+      '      - run: echo "reuses nothing"',
     ].join('\n');
     expect(actionsUsed(sample)).toEqual([
       './.github/actions/local',
       'actions/checkout',
+      'actions/setup-dotnet',
+      'actions/setup-elixir',
+      'actions/setup-go',
+      'actions/setup-java',
       'actions/setup-node',
+      'actions/setup-ruby',
+      'azure/functions-action',
       'azure/login',
       'docker://alpine:3',
+      'unreadable uses: - run: echo "this step uses npm"',
+      'unreadable uses: - uses:',
+      "unreadable uses: - { uses: actions/setup-dotnet@v4, with: { 'uses': } }",
     ]);
   });
 

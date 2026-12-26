@@ -242,8 +242,21 @@ describe('reading latest.json the way Tauri does', () => {
     ['a surrogate in a nested object', '{"platforms":{"windows-x86_64":{"url":"a\\ud800"}}}'],
     ['a surrogate in a nested key', '{"platforms":{"\\udc00":{}}}'],
     ['a surrogate in an array', '{"platforms":["ok","\\ud800"]}'],
+    // serde_json reads every token, so a value that a repeated key later overwrites still fails the manifest
+    ['a surrogate in a value that a repeated key overwrites', '{"notes":"\\ud800","notes":"ok"}'],
+    ['a surrogate in an object that a repeated key overwrites', '{"platforms":{"windows-x86_64":{"url":"a\\ud800"}},"platforms":{}}'],
+    ['a surrogate in an array that a repeated key overwrites', '{"platforms":["\\ud800"],"platforms":[]}'],
+    ['a surrogate in a key of an object that a repeated key overwrites', '{"platforms":{"\\udc00":{}},"platforms":{}}'],
   ])('rejects %s', (_name, json) => {
     expect(() => parseUpdaterManifest(text(json))).toThrow(LONE_SURROGATE);
+  });
+
+  it('keeps a repeated key whose earlier value is well formed, and reads the last one', () => {
+    expect(parseUpdaterManifest(text('{"notes":"a\\ud83d\\ude00","notes":"ok"}'))).toEqual({ notes: 'ok' });
+  });
+
+  it('reads an escaped backslash and an escaped quote as text, not as the start of an escape', () => {
+    expect(parseUpdaterManifest(text('{"notes":"\\\\ud800 \\" \\\\","url":"a"}'))).toEqual({ notes: '\\ud800 " \\', url: 'a' });
   });
 
   it('still rejects a byte-order mark and text that is not JSON', () => {

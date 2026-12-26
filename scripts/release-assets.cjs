@@ -216,19 +216,22 @@ function isAbsoluteUrl(value) {
   }
 }
 
-// serde_json also rejects a lone surrogate escape such as \ud800 in a string or a key, which JSON.parse keeps. Malformed
-// bytes are refused before this runs, so a lone surrogate in the parsed value can only have come from an escape.
-function hasLoneSurrogate(root) {
-  const pending = [root];
-  while (pending.length > 0) {
-    const value = pending.pop();
-    if (typeof value === 'string') {
-      if (!value.isWellFormed()) return true;
-    } else if (value !== null && typeof value === 'object') {
-      for (const [key, child] of Object.entries(value)) {
-        if (!key.isWellFormed()) return true;
-        pending.push(child);
-      }
+// serde_json reads every string token and rejects a lone surrogate escape such as \ud800 in any of them, a key included. That
+// holds for a value or a key that a repeated key later overwrites, which JSON.parse has already dropped from its result,
+// so the check runs over the text's own string tokens and not over the parsed value. The text has parsed, so a quote
+// outside a string never occurs and a token ends at the first quote that no backslash escapes. Malformed bytes are refused
+// before this runs, so a lone surrogate in a token can only have come from an escape.
+function hasLoneSurrogate(text) {
+  let start = -1;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (start < 0) {
+      if (char === '"') start = i;
+    } else if (char === '\\') {
+      i += 1;
+    } else if (char === '"') {
+      if (!JSON.parse(text.slice(start, i + 1)).isWellFormed()) return true;
+      start = -1;
     }
   }
   return false;
@@ -236,8 +239,9 @@ function hasLoneSurrogate(root) {
 
 // Reads the bytes of a downloaded latest.json the way the updater's response.json() does.
 function parseUpdaterManifest(bytes) {
-  const manifest = JSON.parse(decodeUtf8(bytes, 'latest.json'));
-  if (hasLoneSurrogate(manifest)) {
+  const text = decodeUtf8(bytes, 'latest.json');
+  const manifest = JSON.parse(text);
+  if (hasLoneSurrogate(text)) {
     throw new Error('latest.json has a lone surrogate escape in a string or key; Tauri rejects the whole manifest');
   }
   return manifest;
