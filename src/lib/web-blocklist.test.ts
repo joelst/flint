@@ -18,6 +18,14 @@ describe('web blocklist', () => {
     expect(mergeBlocklists(['localhost'], parsed.hosts, [])).toEqual(['localhost', 'example.com']);
   });
 
+  it('normalizes a pasted entry and rejects a 100,000-dot one in well under a second', () => {
+    expect(canonicalBlockHost(' Example.COM. ')).toBe('example.com');
+    // A /\.+$/ pattern restarts at every dot of a run, so its time grows with the square of the run.
+    const start = performance.now();
+    expect(canonicalBlockHost(`${'.'.repeat(100_000)}x`)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   it('rejects a host whose labels are not DNS labels', () => {
     const malformed = ['.example.com', 'example..com', '-example.com'];
     for (const entry of malformed) {

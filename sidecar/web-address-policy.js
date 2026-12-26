@@ -108,7 +108,11 @@ export function isDeniedAddress(address) {
 
 /** Lowercase a URL hostname and drop trailing root dots ("localhost." is localhost). */
 export function canonicalHostname(hostname) {
-  return String(hostname ?? '').toLowerCase().replace(/\.+$/, '');
+  const host = String(hostname ?? '').toLowerCase();
+  // A /\.+$/ pattern restarts at every dot of a run, so a host made of dots costs quadratic time.
+  let end = host.length;
+  while (end > 0 && host[end - 1] === '.') end -= 1;
+  return host.slice(0, end);
 }
 
 /** RFC 6761 reserves every *.localhost name for loopback; .local is multicast DNS. */
