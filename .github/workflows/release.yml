@@ -283,9 +283,9 @@ jobs:
       # would still point at the old one and publishing it would tag the wrong commit. Both builds run this, one
       # after the other, so the second finds the target already corrected and cannot empty what the first uploaded.
       # A release that is already published when the two refusals above run, or a tag that points at another
-      # commit, never reaches this step. A draft published after the listing below does: every one of its assets
-      # is deleted, nothing checks again, and if a build then fails Verify draft release never runs (docs/RELEASE.md,
-      # section 4).
+      # commit, never reaches this step. A draft published after the listing below does: nothing checks again,
+      # so every one of its assets is deleted unless GitHub rejects the deletion (release immutability, docs/RELEASE.md
+      # section 2), and if a build then fails Verify draft release never runs (section 4).
       # The release action replaces assets only by name, and neither a signature nor an upload digest says
       # which commit a file came from. A leg that does not rebuild a file (the rerun of one failed platform,
       # say) would leave the other commit's copy in a draft that now claims this commit and still pass
