@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -24,7 +24,7 @@ const {
   verifySignedFile,
 } = require('./release-assets.cjs');
 const { CANONICAL_UPDATER_ENDPOINT } = require('./release-metadata.cjs');
-const { parseArguments, resolveTagCommit, verifyRelease } = require('./verify-release-assets.cjs');
+const { downloadAsset, parseArguments, resolveTagCommit, verifyRelease } = require('./verify-release-assets.cjs');
 
 const fixtureDirectory = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures', 'release-v0.10.0');
 const readFixture = (name) => fs.readFileSync(path.join(fixtureDirectory, name), 'utf8');
@@ -46,6 +46,15 @@ function symlinkFixture(target, link, context) {
     fs.symlinkSync(target, link, 'file');
   } catch (error) {
     if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) context.skip(`Symlink fixtures unavailable (${error.code})`);
+    throw error;
+  }
+}
+
+function hardLinkFixture(target, link, context) {
+  try {
+    fs.linkSync(target, link);
+  } catch (error) {
+    if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) context.skip(`Hard link fixtures unavailable (${error.code})`);
     throw error;
   }
 }
@@ -1107,6 +1116,77 @@ describe('release verification command', () => {
           expect(verify(online, github).failures).toEqual([]);
         });
       });
+    });
+  });
+
+  // The download hands `gh` a descriptor to write the asset to. Opening an existing file for writing would truncate it
+  // where it is: a hard link shares that file with every other name it has, and a symlink leads to whatever it names.
+  describe('downloading an asset through gh', () => {
+    // Stands in for `gh api`, which writes the asset to the descriptor it is given.
+    const fakeGh = (bytes) => (_command, _args, options) => {
+      fs.writeSync(options.stdio[1], bytes);
+      return { status: 0 };
+    };
+    const download = (destination) => downloadAsset('o/r', { id: 7, name: path.basename(destination) }, destination, fakeGh('published bytes'));
+    const spot = () => {
+      const directory = temporaryDirectory();
+      const unrelated = path.join(directory, 'unrelated');
+      fs.writeFileSync(unrelated, 'keep me');
+      return { unrelated, destination: path.join(directory, 'latest.json') };
+    };
+
+    it('writes the asset to a name nothing holds, and over a longer file without leaving its tail', () => {
+      const { destination } = spot();
+      download(destination);
+      expect(fs.readFileSync(destination, 'utf8')).toBe('published bytes');
+      fs.writeFileSync(destination, 'an older file that is much longer than the published one');
+      download(destination);
+      expect(fs.readFileSync(destination, 'utf8')).toBe('published bytes');
+    });
+
+    it('does not write through a hard link to another file', (context) => {
+      const { unrelated, destination } = spot();
+      hardLinkFixture(unrelated, destination, context);
+      download(destination);
+      expect(fs.readFileSync(unrelated, 'utf8')).toBe('keep me');
+      expect(fs.readFileSync(destination, 'utf8')).toBe('published bytes');
+    });
+
+    it('does not write through a symlink either, and replaces the link', (context) => {
+      const { unrelated, destination } = spot();
+      symlinkFixture(unrelated, destination, context);
+      download(destination);
+      expect(fs.readFileSync(unrelated, 'utf8')).toBe('keep me');
+      expect(fs.lstatSync(destination).isSymbolicLink()).toBe(false);
+      expect(fs.readFileSync(destination, 'utf8')).toBe('published bytes');
+    });
+
+    // Something can appear under the name after it was removed. Creating the file exclusively turns that into an
+    // error, where an open for writing would truncate whatever the new entry leads to.
+    it('does not truncate a hard link that appears after the name was removed', (context) => {
+      const { unrelated, destination } = spot();
+      const probe = `${destination}.probe`;
+      hardLinkFixture(unrelated, probe, context);
+      fs.rmSync(probe);
+      const remove = fs.rmSync;
+      const spy = vi.spyOn(fs, 'rmSync').mockImplementation((...args) => {
+        remove(...args);
+        fs.linkSync(unrelated, destination);
+      });
+      try {
+        expect(() => download(destination)).toThrow(/EEXIST/);
+      } finally {
+        spy.mockRestore();
+      }
+      expect(fs.readFileSync(unrelated, 'utf8')).toBe('keep me');
+    });
+
+    it('does not remove a directory that stands where the asset goes', () => {
+      const { destination } = spot();
+      fs.mkdirSync(destination);
+      fs.writeFileSync(path.join(destination, 'inner'), 'keep me');
+      expect(() => download(destination)).toThrow(/EISDIR/);
+      expect(fs.readFileSync(path.join(destination, 'inner'), 'utf8')).toBe('keep me');
     });
   });
 

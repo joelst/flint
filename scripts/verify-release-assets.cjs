@@ -13,8 +13,9 @@
  * when the tag already exists, with the commit the tag points at, because publishing keeps an existing tag.
  * With --published, --commit is compared with the commit the tag points at. With --offline the release is
  * the directory given by --dir (no GitHub access, no upload digests); a symlink, FIFO or directory in it is reported
- * without being read, and one under the name of a release file is refused before a download. GitHub access
- * uses the `gh` CLI, so GH_TOKEN needs write access to see draft releases.
+ * without being read, and one under the name of a release file is refused before a download. A download replaces an
+ * existing regular file by name, so a hard link to it keeps its content. GitHub access uses the `gh` CLI, so GH_TOKEN
+ * needs write access to see draft releases.
  *
  * The updater key and endpoint come from src-tauri/tauri.conf.json, and the previous tag's key from its git history,
  * in the checkout this script is in. --config-root names another checkout for both, so the script can run from one
@@ -78,10 +79,13 @@ function findRelease(repo, tag) {
   return JSON.parse(lines[0]);
 }
 
-function downloadAsset(repo, asset, destination) {
-  const fd = fs.openSync(destination, 'w');
+function downloadAsset(repo, asset, destination, run = spawnSync) {
+  // Opening an existing file for writing truncates it where it is, and a hard link shares that file with every other
+  // name it has. Removing the name first and creating the file exclusively never opens what was there.
+  fs.rmSync(destination, { force: true });
+  const fd = fs.openSync(destination, 'wx');
   try {
-    const result = spawnSync('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`], {
+    const result = run('gh', ['api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`], {
       stdio: ['ignore', fd, 'pipe'],
     });
     if (result.error) throw result.error;
@@ -188,9 +192,9 @@ function verifyRelease(options, log = console, { configRoot = options.configRoot
       const release = github.findRelease(options.repo, options.tag);
       listing = release.assets;
       const expectedNames = assets.expectedAssets(normalized, { windowsBundles: options.windowsBundles }).all;
-      // Every name a release can hold is opened for writing by the download and for reading after it, whether or not
-      // this release has it: a symlink would be followed and a FIFO would block, so only nothing or a regular file
-      // may already be there.
+      // Whatever is already under a name a release can hold may be read after the download, even when this release
+      // lacks it: a symlink would be read through and a FIFO would block, so only nothing or a regular file may be
+      // there. The download replaces that file by name instead of writing into it.
       const blocked = expectedNames.filter((name) => {
         const entry = fs.lstatSync(path.join(workDirectory, name), { throwIfNoEntry: false });
         return entry && !entry.isFile();
@@ -312,4 +316,4 @@ if (require.main === module) {
   console.log(`\nRelease ${options.tag} verified.`);
 }
 
-module.exports = { parseArguments, resolveTagCommit, verifyRelease };
+module.exports = { downloadAsset, parseArguments, resolveTagCommit, verifyRelease };
