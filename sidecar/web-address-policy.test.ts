@@ -42,6 +42,36 @@ describe('web address policy', () => {
     expect(isLocalHostname('localhost.example.com')).toBe(false);
   });
 
+  it('drops only trailing dots, as the pattern it replaced did', () => {
+    expect(canonicalHostname('Example.COM...')).toBe('example.com');
+    expect(canonicalHostname('...')).toBe('');
+    expect(canonicalHostname('.a.')).toBe('.a');
+    expect(canonicalHostname('a..b')).toBe('a..b');
+    // Every string of up to six characters over four symbols, against that pattern.
+    const symbols = ['.', 'a', 'B', ' '];
+    let compared = 0;
+    for (let length = 0; length <= 6; length += 1) {
+      for (let code = 0; code < symbols.length ** length; code += 1) {
+        let value = '';
+        for (let rest = code, index = 0; index < length; index += 1, rest = Math.floor(rest / symbols.length)) {
+          value += symbols[rest % symbols.length];
+        }
+        expect(canonicalHostname(value)).toBe(value.toLowerCase().replace(/\.+$/, ''));
+        compared += 1;
+      }
+    }
+    expect(compared).toBe(5_461);
+  });
+
+  it('canonicalizes a host of 100,000 dots in well under a second', () => {
+    // A /\.+$/ pattern restarts at every dot of a run, so its time grows with the square of the run.
+    const hostile = `${'.'.repeat(100_000)}x`;
+    const start = performance.now();
+    expect(canonicalHostname(hostile)).toBe(hostile);
+    expect(canonicalHostname(`x${'.'.repeat(100_000)}`)).toBe('x');
+    expect(performance.now() - start).toBeLessThan(1_000);
+  });
+
   it('screens URL hostnames without DNS', () => {
     expect(isPotentiallyPublicHostname('example.com')).toBe(true);
     expect(isPotentiallyPublicHostname('[2606:4700:4700::1111]')).toBe(true);

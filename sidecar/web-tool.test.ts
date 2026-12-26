@@ -751,6 +751,18 @@ describe('fetch execution and helper entry', () => {
     expect(unclosed.text).not.toContain('Ignore');
   });
 
+  it('returns promptly for a 256 KiB page of unbalanced markup', async () => {
+    const html = `<title>T</title><p>Visible</p>${'<script'.repeat(Math.ceil((256 * 1024) / 7))}`;
+    const start = performance.now();
+    const result = await executeWebRequest(
+      { operation: 'fetch', url: 'https://example.com/' },
+      { resolve, request: respond(html) },
+    );
+    expect(performance.now() - start).toBeLessThan(1_000);
+    expect(result).toMatchObject({ operation: 'fetch', title: 'T', truncated: true, charCount: 20_000 });
+    expect(result.text.startsWith('T Visible <script<script')).toBe(true);
+  });
+
   it('collapses plain text and truncates it to the requested size', async () => {
     const result = await executeWebRequest(
       { operation: 'fetch', url: 'https://example.com/', maxChars: 1_000 },
@@ -1030,6 +1042,397 @@ describe('remaining helper edges', () => {
       expect(String(spy.mock.calls[0][0])).toMatch(/^\{"ok":false/);
     } finally {
       spy.mockRestore();
+    }
+  });
+});
+
+describe('hidden page content', () => {
+  const textOf = (html: string) => extractPageText(html, 'https://example.com/').text;
+
+  it.each(['script', 'style', 'noscript', 'svg', 'iframe', 'form'])(
+    'hides a %s element in any letter case and keeps the text around it',
+    (name) => {
+      const alternating = [...name].map((c, i) => (i % 2 ? c.toUpperCase() : c)).join('');
+      expect(textOf(`a<${name} id="x">hidden</${name}>b`)).toBe('ab');
+      expect(textOf(`a<${name.toUpperCase()}>hidden</${alternating}>b`)).toBe('ab');
+      expect(textOf(`a<${alternating}>hidden</${name.toUpperCase()}>b`)).toBe('ab');
+    },
+  );
+
+  it('does not treat a longer tag name as an active element', () => {
+    for (const name of ['scripty', 'formal', 'stylesheet', 'svgx', 'iframes', 'noscripts', 'script_x']) {
+      expect(textOf(`a<${name}>kept</${name}>b`)).toBe('a kept b');
+    }
+  });
+
+  it('opens the element for a name followed by any non-word character', () => {
+    expect(textOf('a<script/>x</script>b')).toBe('ab');
+    expect(textOf('a<script\nsrc=x>y</script>b')).toBe('ab');
+  });
+
+  it('ends an element at a closing tag with optional whitespace, and only at its own name', () => {
+    expect(textOf('a<script>x</script >b')).toBe('ab');
+    expect(textOf('a<script>x</script\n\t>b')).toBe('ab');
+    expect(textOf('a<script>x</script\u00a0>b')).toBe('ab');
+    expect(textOf('a<script>x</script x>y</script>b')).toBe('ab');
+    expect(textOf('a<script>x</style>y</script>b')).toBe('ab');
+  });
+
+  it('ends an element at its first closing tag, so a nested element does not extend it', () => {
+    expect(textOf('a<form>b<form>c</form>d</form>e')).toBe('ad e');
+    expect(textOf('a<svg><script>x</script>y</svg>b')).toBe('ab');
+  });
+
+  it('removes adjacent and separated elements of different kinds', () => {
+    expect(textOf('<script>1</script><style>2</style>t<form>3</form><svg>4</svg>u')).toBe('tu');
+    expect(textOf('<noscript>1</noscript>x <iframe>2</iframe> y')).toBe('x y');
+  });
+
+  it('ends an opening tag at its first >, even inside an attribute value', () => {
+    expect(textOf('a<svg title="x>y">hidden</svg>b')).toBe('ab');
+    expect(textOf('a<script data="</script>">x</script>b')).toBe('ab');
+  });
+
+  it('keeps the text from an opening tag that never ends', () => {
+    expect(textOf('a<script src="x')).toBe('a<script src="x');
+    expect(textOf('a<script>x</script>b<form action="')).toBe('ab<form action="');
+  });
+
+  it('removes comments before elements, so markup inside a comment is inert', () => {
+    expect(textOf('a<script>x<!-- </script> -->y</script>b')).toBe('ab');
+    expect(textOf('a<!-- <script> -->b<!-- </script> -->c')).toBe('a b c');
+  });
+
+  it('closes a comment only at the first --> after its opening <!--', () => {
+    expect(textOf('a<!---->b')).toBe('a b');
+    expect(textOf('a<!-->b-->c')).toBe('a c');
+    expect(textOf('a<!--->b-->c')).toBe('a c');
+    expect(textOf('a<!-- x --!>b')).toBe('a');
+    expect(textOf('<!-- one --><!-- two -->t<!-- three -->')).toBe('t');
+  });
+
+  it('replaces a tag with a space at its first > and keeps a < with no later >', () => {
+    expect(textOf('1 < 2 and 3 > 2')).toBe('1 2');
+    expect(textOf('a <b> c < d')).toBe('a c < d');
+    expect(textOf('x<<y>z')).toBe('x z');
+    expect(textOf('a<>b')).toBe('a b');
+    expect(textOf('a < b')).toBe('a < b');
+  });
+});
+
+describe('page title and first image tags', () => {
+  const page = (html: string) => extractPageText(html, 'https://example.com/');
+
+  it('reads the title from the first title open tag up to the next </title>', () => {
+    expect(page('<TITLE lang="en">Mixed &amp; Case</TITLE><p>x</p>').title).toBe('Mixed & Case');
+    expect(page('<titles>no</titles><title>yes</title>').title).toBe('yes');
+    expect(page('<script><title>hidden</title></script><title>shown</title>').title).toBe('shown');
+    expect(page('<title>a<title>b</title>').title).toBe('a b');
+    expect(page('<title data-x="a>b">T</title>').title).toBe('b">T');
+    expect(page('<title>never closed<p>x</p>').title).toBe('');
+    expect(page('x</title><title').title).toBe('');
+  });
+
+  it('finds an img tag in any letter case and skips longer names and an unfinished tag', () => {
+    expect(page('<IMG SRC="/a.png" ALT="Up">')).toMatchObject({
+      imageUrls: ['https://example.com/a.png'],
+      imageAlt: 'Up',
+    });
+    expect(page('<image src="/no.png"><imgx src="/no2.png"><img src="/yes.png">').imageUrls)
+      .toEqual(['https://example.com/yes.png']);
+    expect(page('<p>x</p><img src="/a.png"').imageUrls).toEqual([]);
+  });
+});
+
+describe('hostile page bodies', () => {
+  // Each unit has no > (or no closer) after it, so a pattern like /<[^>]*>/ rescans the rest of
+  // the page from every occurrence; a forward scan stays linear in the 256 KiB body.
+  const SIZE = 256 * 1024;
+  const repeated = (unit: string, size = SIZE) => unit.repeat(Math.ceil(size / unit.length));
+  const cases: Array<{ name: string; html: string; text: string }> = [];
+  const add = (name: string, html: string, text = html.trim()) => cases.push({ name, html, text });
+  add('"<script" repeated', repeated('<script'));
+  add('"<script " repeated', repeated('<script '));
+  add('"<" repeated', '<'.repeat(SIZE));
+  add('"<!--" repeated', repeated('<!--'), '');
+  add('"<svg" repeated', repeated('<svg'));
+  add('"<svg>" repeated, an element that never closes', repeated('<svg>'), '');
+  add('"<title" repeated', repeated('<title'));
+  add('"<title>" repeated, a title that never closes', repeated('<title>'), '');
+  add('"<img" repeated', repeated('<img'));
+  add('"<img " repeated', repeated('<img '));
+  // The helper normalizes every image URL before it compares hosts, and a /\.+$/ pattern restarts
+  // at every dot of a run, so the time grows with the square of the host.
+  add('an image whose host is a run of dots', `<img src="https://${'.'.repeat(100_000)}x/">`, '');
+  add('"a<b " repeated', repeated('a<b '));
+  add(
+    'closed script elements, then "<script" repeated',
+    repeated('<script></script>', SIZE / 2) + repeated('<script', SIZE / 2),
+    repeated('<script', SIZE / 2),
+  );
+
+  it.each(cases)('extracts $name in well under a second', ({ html, text }) => {
+    const start = performance.now();
+    const page = extractPageText(html, 'https://example.com/page');
+    const elapsed = performance.now() - start;
+    expect(elapsed).toBeLessThan(1_000);
+    expect(page.text === text).toBe(true);
+    expect(page.title).toBe('');
+    expect(page.imageUrls).toEqual([]);
+  });
+});
+
+type DecodedResult = { title: string; url: string; snippet: string };
+const decoded = (title: string, url: string, snippet = ''): DecodedResult => ({ title, url, snippet });
+
+describe('search result markup rules', () => {
+  // Each row pins one rule for how result blocks, links and snippets are matched.
+  const link = (href: string, title = 'T') => `<a class="result__a" href="${href}">${title}</a>`;
+  const url = (name: string) => `https://example.com/${name}`;
+  const only = (name: string, title = 'T', snippet = '') => [decoded(title, url(name), snippet)];
+  const rules: Array<[string, string, DecodedResult[], number?]> = [
+    ['a > inside a class value does not end the opening tag', `<div class="result>x">${link(url('a'), 'One')}</div>`, only('a', 'One')],
+    ['a block starts after the opening tag, not after a > inside its class value', `<div class="result><a " class="result__a" href="${url('x')}">T</a>`, []],
+    ['either quote type closes a quoted value', `<div class="result'><a class="result__a" href='${url('b')}">Two</a></div>`, only('b', 'Two')],
+    ['"results" is not a result class', `<div class="results">${link(url('c'))}</div>`, []],
+    ['"result_x" is not a result class', `<div class="result_x">${link(url('c'))}</div>`, []],
+    ['"xresult" is not a result class', `<div class="xresult">${link(url('c'))}</div>`, []],
+    ['"my-result" is a result class', `<div class="my-result">${link(url('c'))}</div>`, only('c')],
+    ['a tag name that only starts with div opens a result', `<divx class="result">${link(url('h'))}</divx>`, only('h')],
+    ['an attribute name that only ends in class counts', `<div data-class="result"><a data-class="result__a" data-href="${url('j')}">T</a></div>`, only('j')],
+    ['an unquoted class value does not count', `<div class=result>${link(url('x'))}</div>`, []],
+    ['an unquoted class value does not count, even when a quote follows later', `<div class=x result data="y">${link(url('x'))}</div>`, []],
+    ['a space before = is not an attribute', `<div class ="result">${link(url('x'))}</div>`, []],
+    ['a space after = is not an attribute', `<div class= "result">${link(url('x'))}</div>`, []],
+    ['an empty class value is not the text up to the next quote', `<div class="" result="x">${link(url('x'))}</div>`, []],
+    ['tags, attributes and values match in any letter case', `<DIV CLASS="RESULT"><A CLASS="RESULT__A" HREF="${url('i')}">T</A><DIV CLASS="RESULT__SNIPPET">S</DIV></DIV>`, only('i', 'T', 'S')],
+    ['single quotes work like double quotes', `<div class='result'><a class='result__a' href='${url('v')}'>T</a><div class='result__snippet'>S</div></div>`, only('v', 'T', 'S')],
+    ['attributes may be on other lines', `<div\nid="a"\nclass="result">\n<a\nid="b"\nclass="result__a"\nhref="${url('u')}">T</a></div>`, only('u')],
+    ['an opening tag with no > after it is not an opening tag', `${link(url('z'))}<div class="result"`, []],
+    ['a class needs a character before it', `<divclass="result">${link(url('t'))}</div>`, []],
+    ['an opening tag ends at the first >, even one inside a later tag', `<div class="result" <a class="result__a" href="${url('r')}">T</a>`, []],
+    ['a class in another tag does not open a result', `<div id="a"><span class="result"></span>${link(url('y'))}</div>`, []],
+    ['the last class attribute of an opening tag decides: organic', `<div class="result result--ad" class="result">${link(url('o'))}</div>`, only('o')],
+    ['the last class attribute of an opening tag decides: advertisement', `<div class="result" class="result result--ad">${link(url('o'))}</div>`, []],
+    ['a block ends at the next opening tag', `<div class="result">First<div class="result">${link(url('n'))}`, only('n')],
+    ['a block runs up to the next opening tag', `<div class="result">${link(url('a'), 'A')}<div class="result">${link(url('b'), 'B')}</div>`, [decoded('A', url('a')), decoded('B', url('b'))]],
+    ['an advertising block is skipped', `<div class="result result--ad">${link(url('ad'))}</div>`, []],
+    ['the advertising class matches in any letter case', `<div class="RESULT RESULT--AD">${link(url('ad'))}</div>`, []],
+    ['"result--ads" is not the advertising class', `<div class="result result--ads">${link(url('s'))}</div>`, only('s')],
+    ['a longer word ending in "result--ad" is not the advertising class', `<div class="result myresult--ad">${link(url('l'))}</div>`, only('l')],
+    ['an opening tag right after a skipped advertisement opens a result', `<div class="result result--ad"><div class="result">${link(url('b'))}</div></div>`, only('b')],
+    ['"result__a2" is not a link class', `<div class="result"><a class="result__a2" href="${url('c')}">T</a></div>`, []],
+    ['"result__a-y" is a link class', `<div class="result"><a class="x result__a-y" href="${url('c')}">T</a></div>`, only('c')],
+    ['"xresult__a" is not a link class', `<div class="result"><a class="xresult__a" href="${url('c')}">T</a></div>`, []],
+    ['a href before the class is not the link', `<div class="result"><a href="${url('d')}" class="result__a">T</a></div>`, []],
+    ['a href directly after the class closing quote is not found', `<div class="result"><a class="result__a"href="${url('e')}">T</a></div>`, []],
+    ['a class and a href in different tags are not a link', `<div class="result"><a class="result__a">T</a><a href="${url('f')}">U</a></div>`, []],
+    ['a class needs a character before it in a link tag too', `<div class="result"><aclass="result__a" href="${url('t')}">T</a></div>`, []],
+    ['the last href of the tag is the link', `<div class="result"><a class="result__a" href="${url('first')}" href="${url('last')}">T</a></div>`, only('last')],
+    ['an empty href is passed over for a later one', `<div class="result"><a class="result__a" href="" href="${url('g')}">T</a></div>`, only('g')],
+    ['a link whose only href is empty is not a link', '<div class="result"><a class="result__a" href="" title="x">T</a></div>', []],
+    ['a > inside a link class value does not end the link tag', `<div class="result"><a class="result__a >" href="${url('g')}">T</a></div>`, only('g')],
+    ['a > inside an href value does not end the link tag', `<div class="result">${link(url('g>x'))}</div>`, only('g%3Ex')],
+    ['a tag name that only starts with a opens a link', `<div class="result"><abbr class="result__a" href="${url('h')}">T</a></div>`, only('h')],
+    ['the title ends at the first closing tag in any letter case', `<div class="result"><a class="result__a" href="${url('k')}">A<b>B</b></A>C</a></div>`, only('k', 'A B')],
+    ['a closing tag before the link does not end its title', `<div class="result"></a>${link(url('t'), 'Title')}</div>`, only('t', 'Title')],
+    ['a link with no title is still a result', `<div class="result"><a class="result__a" href="${url('k')}"></a></div>`, only('k', '')],
+    ['a link with no closing tag is not a link', `<div class="result"><a class="result__a" href="${url('k')}">T</div>`, []],
+    ['a closing tag before the link tag ends does not close it', `<div class="result"></a><a class="result__a" href="${url('l')}">T`, []],
+    ['a link start tag with no > is not a link', `<div class="result"><a class="result__a" href="${url('m')}"`, []],
+    ['a link start tag with no > is not a link after an earlier closing tag', `<div class="result"></a><a class="result__a" href="${url('m')}"`, []],
+    ['only the first link of a block is used', `<div class="result">${link(url('o1'), 'One')}${link(url('o2'), 'Two')}</div>`, only('o1', 'One')],
+    ['a refused first link is not replaced by a later one', `<div class="result">${link('https://127.0.0.1/', 'Bad')}${link(url('p'), 'Good')}</div>`, []],
+    ['an anchor snippet may be closed by a closing div', `<div class="result">${link(url('s'))}<a class="result__snippet" href="x">Text</div>`, only('s', 'T', 'Text')],
+    ['a div snippet may be closed by a closing anchor', `<div class="result">${link(url('s'))}<div class="result__snippet">Text</a>`, only('s', 'T', 'Text')],
+    ['a snippet may come before the link', `<div class="result"><div class="result__snippet">Before</div>${link(url('s'))}</div>`, only('s', 'T', 'Before')],
+    ['the first snippet is used', `<div class="result">${link(url('s'))}<div class="result__snippet">One</div><div class="result__snippet">Two</div></div>`, only('s', 'T', 'One')],
+    ['a snippet with no closing tag is empty', `<div class="result">${link(url('s'))}<div class="result__snippet">Text`, only('s')],
+    ['a snippet start tag with no > is empty', `<div class="result">${link(url('s'))}<div class="result__snippet"`, only('s')],
+    ['an empty snippet ends at its own closing tag', `<div class="result">${link(url('s'))}<div class="result__snippet"></div>Next</div>`, only('s')],
+    ['a > inside a snippet class value does not end the snippet tag', `<div class="result">${link(url('s'))}<div class="result__snippet >">Text</div></div>`, only('s', 'T', 'Text')],
+    ['"xresult__snippet" is not a snippet class', `<div class="result">${link(url('s'))}<div class="xresult__snippet">Text</div></div>`, only('s')],
+    ['"result__snippets" is not a snippet class', `<div class="result">${link(url('s'))}<div class="result__snippets">Text</div></div>`, only('s')],
+    ['a span is not a snippet tag', `<div class="result">${link(url('s'))}<span class="result__snippet">Text</span></div>`, only('s')],
+    ['a tag name that only starts with a opens a snippet', `<div class="result">${link(url('s'))}<article class="result__snippet">Text</div>`, only('s', 'T', 'Text')],
+    [
+      'the number of results is bounded',
+      ['a', 'b', 'c'].map((name) => `<div class="result">${link(url(name), name)}<div class="result__snippet">${name}</div>`).join(''),
+      [decoded('a', url('a'), 'a'), decoded('b', url('b'), 'b')],
+      2,
+    ],
+  ];
+
+  it.each(rules)('%s', (_name, html, expected, limit = 5) => {
+    expect(decodeSearchResults(html, limit)).toEqual(expected);
+  });
+});
+
+describe('hostile search bodies', () => {
+  // A pattern that retries every tag start against every later attribute is cubic on the first unit
+  // below and quadratic on several others. Rows marked cap also run at 2 MiB, the most the helper
+  // reads, where one extra scan per tag or per block costs seconds.
+  const SIZE = 256 * 1024;
+  const CAP = 2 * 1024 * 1024;
+  const repeated = (unit: string, size: number) => unit.repeat(Math.ceil(size / unit.length));
+  const OPEN = '<div class="result">';
+  const LINK = `${OPEN}<a class="result__a" href="https://example.org/y">t</a>`;
+  const GOOD = `${LINK}<a class="result__snippet" href="x">Good snippet</a></div>`;
+  const linked = decoded('t', 'https://example.org/y');
+  const good = decoded('t', 'https://example.org/y', 'Good snippet');
+
+  // An ordinary results page: a layered result whose link is a redirect with an entity in its
+  // title, an advertisement, and a result whose snippet is a div.
+  const PAGE = [
+    '<div id="links" class="results">',
+    '<div class="result results_links results_links_deep web-result">',
+    '<div class="links_main links_deep result__body">',
+    '<h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fone&amp;rut=abc">First &amp; <b>best</b></a></h2>',
+    '<a class="result__snippet" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fone&amp;rut=abc">Snippet <b>one</b> text</a>',
+    '</div></div>',
+    '<div class="result results_links result--ad"><a class="result__a" href="https://duckduckgo.com/y.js?ad_domain=ads.example">Ad</a></div>',
+    '<div class="result results_links web-result"><h2 class="result__title"><a class="result__a" href="https://example.net/two">Second</a></h2><div class="result__snippet">Snippet two</div></div>',
+    '</div>',
+  ].join('\n');
+  const pageResults = [
+    decoded('First & best', 'https://example.com/one', 'Snippet one text'),
+    decoded('Second', 'https://example.net/two', 'Snippet two'),
+  ];
+
+  type Shape = {
+    name: string;
+    unit: string;
+    prefix?: string;
+    suffix?: string;
+    own?: DecodedResult[];
+    cap?: boolean;
+  };
+  const shapes: Shape[] = [
+    { name: 'result opening tags that never end', unit: '<div class="result" ' },
+    { name: 'result opening tags that end in the wrong quote', unit: '<div class="result\' ' },
+    { name: 'a result, then opening tags that never end', prefix: GOOD, unit: '<div class="result" ', own: [good] },
+    { name: 'div tags with no > until the end', unit: '<div ', suffix: '>', cap: true },
+    { name: 'a result, then div tags with another class', prefix: OPEN, unit: '<div class="x" ' },
+    { name: 'divx tags with no > until the end', unit: '<divx ', suffix: '>' },
+    { name: 'adjacent result opening tags', unit: OPEN, cap: true },
+    { name: 'adjacent advertising blocks', unit: '<div class="result result--ad">', cap: true },
+    { name: 'result blocks without a link', unit: '<div class="result">x</div>', cap: true },
+    { name: 'result blocks whose link is refused', unit: `${OPEN}<a class="result__a" href="javascript:x">t</a></div>` },
+    { name: 'advertising blocks with a link', unit: '<div class="result result--ad"><a class="result__a" href="https://example.org/ad">t</a></div>' },
+    { name: 'link tags that never end', prefix: OPEN, unit: '<a class="result__a" ', cap: true },
+    { name: 'link tags that end only at the last character', prefix: OPEN, unit: '<a class="result__a" ', suffix: '>' },
+    { name: 'anchor tags with no class', prefix: OPEN, unit: '<a ' },
+    { name: 'hrefs that never close', prefix: OPEN, unit: '<a class="result__a" href="', cap: true },
+    { name: 'link tags with an href that never end', prefix: OPEN, unit: '<a class="result__a" href="x" ', cap: true },
+    { name: 'one link class value of many words', prefix: `${OPEN}<a class="`, unit: 'result__a ', suffix: '"' },
+    { name: 'one link tag with many class attributes', prefix: `${OPEN}<a `, unit: 'class="result__a" ', cap: true },
+    { name: 'one link tag with many href attributes', prefix: `${OPEN}<a class="result__a" `, unit: 'href="x" ', cap: true },
+    {
+      name: 'one link tag alternating class and href',
+      prefix: `${OPEN}<a `,
+      unit: 'class="result__a" href="x" ',
+      suffix: '></a>',
+      own: [decoded('', 'https://html.duckduckgo.com/x')],
+      cap: true,
+    },
+    { name: 'snippet tags that never end', prefix: LINK, unit: '<div class="result__snippet" ', own: [linked], cap: true },
+    { name: 'anchor tags after a link', prefix: LINK, unit: '<a ', own: [linked] },
+    { name: 'one snippet class value of many words', prefix: `${LINK}<div class="`, unit: 'result__snippet ', suffix: '"', own: [linked] },
+    { name: 'one snippet tag with many class attributes', prefix: `${LINK}<div `, unit: 'class="result__snippet" ', own: [linked], cap: true },
+  ];
+  const rows = shapes.flatMap(({ name, unit, prefix = '', suffix = '', own = [], cap = false }) => (
+    (cap ? [SIZE, CAP] : [SIZE]).map((size): [string, string, DecodedResult[]] => [
+      `${name} at ${size / 1024} KiB`,
+      `${prefix}${repeated(unit, size)}${suffix}`,
+      own,
+    ])
+  ));
+
+  it('decodes an ordinary results page', () => {
+    expect(decodeSearchResults(PAGE, 5)).toEqual(pageResults);
+  });
+
+  // A stalled process can slow one call past the bound, but a scan that retries stays slow on every
+  // attempt, so a row passes when any of up to three attempts is fast. An attempt that itself takes
+  // five seconds or more ends the loop, whatever an earlier attempt took.
+  const fastestOf = <T>(run: () => T, now: () => number = () => performance.now()) => {
+    let result!: T;
+    let fastest = Infinity;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const start = now();
+      result = run();
+      const took = now() - start;
+      fastest = Math.min(fastest, took);
+      if (fastest < 1_000 || took >= 5_000) break;
+    }
+    return { result, elapsed: fastest };
+  };
+  const timedDecode = (page: string) => {
+    const { result, elapsed } = fastestOf(() => decodeSearchResults(page, 5));
+    return { results: result, elapsed };
+  };
+
+  describe('fastestOf', () => {
+    const scripted = (durations: number[]) => {
+      let clock = 0;
+      let calls = 0;
+      return {
+        run: () => {
+          clock += durations[calls];
+          calls += 1;
+          return calls;
+        },
+        now: () => clock,
+        calls: () => calls,
+      };
+    };
+
+    it.each([
+      [4_999, 3, 100],
+      [5_000, 2, 1_500],
+      [6_000, 2, 1_500],
+    ])('after a 1.5 s attempt, a %i ms attempt leads to %i attempts in all and a fastest of %i ms', (middle, calls, fastest) => {
+      const timer = scripted([1_500, middle, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: calls, elapsed: fastest });
+      expect(timer.calls()).toBe(calls);
+    });
+
+    it('retries attempts that are slow but under five seconds, up to three, and reports the fastest', () => {
+      const timer = scripted([2_000, 1_500, 1_700, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: 3, elapsed: 1_500 });
+      expect(timer.calls()).toBe(3);
+    });
+
+    it('stops at the first attempt under a second', () => {
+      const timer = scripted([300, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: 1, elapsed: 300 });
+      expect(timer.calls()).toBe(1);
+    });
+
+    it('accepts a later fast attempt after a slower one', () => {
+      const timer = scripted([1_500, 800, 100]);
+      expect(fastestOf(timer.run, timer.now)).toEqual({ result: 2, elapsed: 800 });
+      expect(timer.calls()).toBe(2);
+    });
+  });
+
+  it('drops a result link whose host is a run of dots, in well under a second, and keeps the results beside it', () => {
+    const host = '.'.repeat(100_000);
+    const { results, elapsed } = timedDecode(`${PAGE}${OPEN}<a class="result__a" href="https://${host}x/">t</a></div>`);
+    expect(elapsed).toBeLessThan(1_000);
+    expect(results).toEqual(pageResults);
+  });
+
+  it.each(rows)('decodes %s in well under a second, alone and beside a results page', (_label, html, own) => {
+    const pages: Array<[string, DecodedResult[]]> = [
+      [html, own],
+      [`${PAGE}${html}`, [...pageResults, ...own]],
+      [`${html}${PAGE}`, [...own, ...pageResults]],
+    ];
+    for (const [page, expected] of pages) {
+      const { results, elapsed } = timedDecode(page);
+      expect(elapsed).toBeLessThan(1_000);
+      expect(results).toEqual(expected);
     }
   });
 });

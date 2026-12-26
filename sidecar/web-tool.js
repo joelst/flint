@@ -53,11 +53,44 @@ function decodeEntities(value) {
   });
 }
 
+/**
+ * A page body is hostile input of up to 2 MiB. A pattern such as `<[^>]*>` rescans to the end of
+ * the text from every `<` that has no later `>`, so markup is found by scanning forward once
+ * instead. Each step consumes what it examined, and the first `<` with no `>` after it ends the
+ * scan because no later tag can end either.
+ */
+function replaceTags(text) {
+  let result = '';
+  let cursor = 0;
+  let open = text.indexOf('<');
+  while (open !== -1) {
+    const close = text.indexOf('>', open + 1);
+    if (close === -1) break;
+    result += `${text.slice(cursor, open)} `;
+    cursor = close + 1;
+    open = text.indexOf('<', cursor);
+  }
+  return result + text.slice(cursor);
+}
+
 function stripMarkup(value) {
-  return decodeEntities(value)
-    .replace(/<[^>]*>/g, ' ')
+  return replaceTags(decodeEntities(value))
     .replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, ' ')
     .trim();
+}
+
+function removeComments(html) {
+  let result = '';
+  let cursor = 0;
+  let open = html.indexOf('<!--');
+  while (open !== -1) {
+    result += `${html.slice(cursor, open)} `;
+    const close = html.indexOf('-->', open + 4);
+    if (close === -1) return result;
+    cursor = close + 3;
+    open = html.indexOf('<!--', cursor);
+  }
+  return result + html.slice(cursor);
 }
 
 /**
@@ -66,23 +99,23 @@ function stripMarkup(value) {
  * both still hidden, and `stripMarkup` would otherwise keep that text.
  */
 function stripHiddenContent(html) {
-  const withoutComments = String(html)
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<!--[\s\S]*$/g, ' ');
-  const open = /<(script|style|noscript|svg|iframe|form)\b[^>]*>/gi;
+  const text = removeComments(String(html));
+  const open = /<(script|style|noscript|svg|iframe|form)\b/gi;
   let result = '';
   let cursor = 0;
-  for (const match of withoutComments.matchAll(open)) {
-    const start = match.index ?? 0;
-    if (start < cursor) continue;
-    result += withoutComments.slice(cursor, start);
-    const tag = match[1].toLowerCase();
-    const rest = withoutComments.slice(start + match[0].length);
-    const close = new RegExp(`</${tag}\\s*>`, 'i').exec(rest);
-    if (!close) return result;
-    cursor = start + match[0].length + close.index + close[0].length;
+  for (;;) {
+    open.lastIndex = cursor;
+    const match = open.exec(text);
+    if (!match) break;
+    const tagEnd = text.indexOf('>', open.lastIndex);
+    if (tagEnd === -1) break;
+    result += text.slice(cursor, match.index);
+    const close = new RegExp(`</${match[1].toLowerCase()}\\s*>`, 'gi');
+    close.lastIndex = tagEnd + 1;
+    if (!close.exec(text)) return result;
+    cursor = close.lastIndex;
   }
-  return result + withoutComments.slice(cursor);
+  return result + text.slice(cursor);
 }
 
 function readableText(html) {
@@ -358,6 +391,20 @@ export async function fetchPublicText(rawUrl, dependencies = {}) {
   throw new Error('Too many redirects');
 }
 
+function* imageTags(html) {
+  const open = /<img\b/gi;
+  let cursor = 0;
+  for (;;) {
+    open.lastIndex = cursor;
+    const match = open.exec(html);
+    if (!match) return;
+    const tagEnd = html.indexOf('>', open.lastIndex);
+    if (tagEnd === -1) return;
+    yield html.slice(match.index, tagEnd + 1);
+    cursor = tagEnd + 1;
+  }
+}
+
 function firstPageImage(html, pageUrl) {
   let page;
   try {
@@ -365,15 +412,14 @@ function firstPageImage(html, pageUrl) {
   } catch {
     return null;
   }
-  const tags = String(html).matchAll(/<img\b[^>]*>/gi);
-  for (const tag of tags) {
-    const source = tag[0].match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
+  for (const tag of imageTags(String(html))) {
+    const source = tag.match(/\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i);
     const raw = decodeEntities(source?.[1] || source?.[2] || source?.[3] || '');
     if (!raw || /^data:/i.test(raw) || /\.svg(?:$|[?#])/i.test(raw)) continue;
     try {
       const normalized = normalizePublicUrl(new URL(raw, page).toString());
       if (comparableHost(normalized) !== comparableHost(page)) continue;
-      const alt = tag[0].match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+      const alt = tag.match(/\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
       return {
         url: normalized.toString(),
         alt: readableText(alt?.[1] || alt?.[2] || alt?.[3] || ''),
@@ -385,12 +431,23 @@ function firstPageImage(html, pageUrl) {
   return null;
 }
 
+function firstTitleSource(html) {
+  const open = /<title\b/gi;
+  if (!open.exec(html)) return null;
+  const tagEnd = html.indexOf('>', open.lastIndex);
+  if (tagEnd === -1) return null;
+  const close = /<\/title>/gi;
+  close.lastIndex = tagEnd + 1;
+  const end = close.exec(html);
+  return end ? html.slice(tagEnd + 1, end.index) : null;
+}
+
 export function extractPageText(html, pageUrl = '') {
   const visible = stripHiddenContent(html);
-  const titleMatch = visible.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+  const titleSource = firstTitleSource(visible);
   const image = pageUrl ? firstPageImage(visible, pageUrl) : null;
   return {
-    title: titleMatch ? readableText(titleMatch[1]) : '',
+    title: titleSource === null ? '' : readableText(titleSource),
     text: readableText(visible),
     imageUrls: image ? [image.url] : [],
     imageAlt: image?.alt || '',
@@ -412,22 +469,173 @@ function unwrapDuckDuckGoUrl(raw) {
   return normalizePublicUrl(unwrapped).toString();
 }
 
+/**
+ * The offset of the first `>` at or after each requested offset, or -1. Answers are remembered,
+ * so ascending offsets cost one scan between them in total.
+ */
+function createTagEndFinder(text) {
+  let from = 0;
+  let found = text.indexOf('>');
+  return (offset) => {
+    if (offset < from || (found !== -1 && offset > found)) {
+      from = offset;
+      found = text.indexOf('>', offset);
+    }
+    return found;
+  };
+}
+
+/** The last start of a match of the global `pattern`, or -1. */
+function lastMatchIndex(text, pattern) {
+  let last = -1;
+  pattern.lastIndex = 0;
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) last = match.index;
+  return last;
+}
+
+/**
+ * Every `name="value"` (either quote) whose value `accepts`, in order. A value holds no quote, so
+ * the values of two attributes never overlap and each character is examined once. When a value
+ * has no closing quote no later attribute can open, so the scan ends.
+ */
+function quotedAttributes(text, name, accepts) {
+  const found = [];
+  const open = new RegExp(`${name}=`, 'gi');
+  const quote = /["']/g;
+  for (;;) {
+    const match = open.exec(text);
+    if (!match) return found;
+    const valueStart = match.index + match[0].length + 1;
+    const mark = text[valueStart - 1];
+    if (mark !== '"' && mark !== "'") continue;
+    quote.lastIndex = valueStart;
+    const close = quote.exec(text);
+    if (!close) return found;
+    if (accepts(text.slice(valueStart, close.index))) {
+      found.push({ at: match.index, valueStart, end: close.index });
+    }
+  }
+}
+
+/**
+ * Finds the first tag beginning (`tagStart`, a pattern) at or after an offset whose text up to its
+ * first `>` has one of `attributes` after at least one other character, like
+ * `<div[^>]+class=...`, and returns that tag's last such attribute, which is the one a greedy
+ * `[^>]+` settles on. Offsets must ascend across calls. Attributes are sorted, so one pointer
+ * moves across them instead of every start rescanning the text after it.
+ */
+function createTagFinder(text, tagStart, attributes) {
+  const start = new RegExp(tagStart, 'gi');
+  const tagEndAfter = createTagEndFinder(text);
+  let next = 0;
+  return (from) => {
+    start.lastIndex = from;
+    for (;;) {
+      const match = start.exec(text);
+      if (!match) return null;
+      const gapStart = match.index + match[0].length;
+      while (next < attributes.length && attributes[next].at <= gapStart) next += 1;
+      if (next === attributes.length) return null;
+      const tagEnd = tagEndAfter(gapStart);
+      const limit = tagEnd === -1 ? text.length : tagEnd;
+      if (attributes[next].at >= limit) continue;
+      let last = next;
+      while (last + 1 < attributes.length && attributes[last + 1].at < limit) last += 1;
+      return { index: match.index, attribute: attributes[last] };
+    }
+  };
+}
+
+/** `<div class="... result ...">` openings: where each result block starts and where its body begins. */
+function createResultFinder(html) {
+  const lastTagEnd = html.lastIndexOf('>');
+  const classes = quotedAttributes(html, 'class', (value) => /\bresult\b/i.test(value))
+    .filter((attribute) => attribute.end < lastTagEnd);
+  const findTag = createTagFinder(html, '<div', classes);
+  const tagEndAfter = createTagEndFinder(html);
+  return (from) => {
+    const tag = findTag(from);
+    if (!tag) return null;
+    const { valueStart, end } = tag.attribute;
+    return {
+      index: tag.index,
+      classNames: html.slice(valueStart, end),
+      bodyStart: tagEndAfter(end + 1) + 1,
+    };
+  };
+}
+
+function firstResultLink(block) {
+  const classes = quotedAttributes(block, 'class', (value) => /\bresult__a\b/i.test(value));
+  if (classes.length === 0) return null;
+  const closeAt = lastMatchIndex(block, /<\/a>/gi);
+  const hrefTagEnd = createTagEndFinder(block);
+  const hrefs = quotedAttributes(block, 'href', (value) => value.length > 0)
+    .map((attribute) => ({ ...attribute, tagEnd: hrefTagEnd(attribute.end + 1) }))
+    .filter((attribute) => attribute.tagEnd !== -1 && attribute.tagEnd < closeAt);
+  const classTagEnd = createTagEndFinder(block);
+  const linked = [];
+  let nearest = -1;
+  for (const attribute of classes) {
+    const tagEnd = classTagEnd(attribute.end + 1);
+    const limit = tagEnd === -1 ? block.length : tagEnd;
+    while (nearest + 1 < hrefs.length && hrefs[nearest + 1].at < limit) nearest += 1;
+    if (nearest !== -1 && hrefs[nearest].at > attribute.end + 1) {
+      linked.push({ at: attribute.at, href: hrefs[nearest] });
+    }
+  }
+  const tag = createTagFinder(block, '<a', linked)(0);
+  if (!tag) return null;
+  const { href } = tag.attribute;
+  const close = /<\/a>/gi;
+  close.lastIndex = href.tagEnd + 1;
+  return {
+    href: block.slice(href.valueStart, href.end),
+    title: block.slice(href.tagEnd + 1, close.exec(block).index),
+  };
+}
+
+function firstResultSnippet(block) {
+  const classes = quotedAttributes(block, 'class', (value) => /\bresult__snippet\b/i.test(value));
+  if (classes.length === 0) return null;
+  const close = /<\/(?:a|div)>/gi;
+  const closeAt = lastMatchIndex(block, close);
+  const tagEndAfter = createTagEndFinder(block);
+  const closable = classes
+    .map((attribute) => ({ ...attribute, tagEnd: tagEndAfter(attribute.end + 1) }))
+    .filter((attribute) => attribute.tagEnd !== -1 && attribute.tagEnd < closeAt);
+  const tag = createTagFinder(block, '<(?:a|div)', closable)(0);
+  if (!tag) return null;
+  close.lastIndex = tag.attribute.tagEnd + 1;
+  return block.slice(tag.attribute.tagEnd + 1, close.exec(block).index);
+}
+
+/**
+ * A search body is hostile input of up to 2 MiB. The block, link and snippet patterns this
+ * replaces are `<div[^>]+class=["'][^"']*\bresult\b...`, which retry every tag start against
+ * every `class=` after it, so a body of `<div class="result" ` repeated takes cubic time. Each
+ * result block runs from its opening tag to the next opening tag, or to the end, and its first
+ * link and first snippet are the leftmost tags of their kind. The output is the same.
+ */
 export function decodeSearchResults(html, maxResults) {
   const results = [];
-  const blockPattern = /<div[^>]+class=["']([^"']*\bresult\b[^"']*)["'][^>]*>([\s\S]*?)(?=<div[^>]+class=["'][^"']*\bresult\b[^"']*["'][^>]*>|$)/gi;
-  for (const match of html.matchAll(blockPattern)) {
-    if (/\bresult--ad\b/i.test(match[1])) continue;
-    const block = match[2];
-    const link = block.match(/<a[^>]+class=["'][^"']*\bresult__a\b[^"']*["'][^>]+href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+  const findResult = createResultFinder(html);
+  let result = findResult(0);
+  while (result) {
+    const { classNames, bodyStart } = result;
+    result = findResult(bodyStart);
+    if (/\bresult--ad\b/i.test(classNames)) continue;
+    const block = html.slice(bodyStart, result ? result.index : html.length);
+    const link = firstResultLink(block);
     if (!link) continue;
     try {
-      const url = unwrapDuckDuckGoUrl(link[1]);
+      const url = unwrapDuckDuckGoUrl(link.href);
       if (url.length > SEARCH_URL_CHARS) continue;
-      const snippetMatch = block.match(/<(?:a|div)[^>]+class=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>([\s\S]*?)<\/(?:a|div)>/i);
+      const snippet = firstResultSnippet(block);
       results.push({
-        title: readableText(link[2]).slice(0, 300),
+        title: readableText(link.title).slice(0, 300),
         url,
-        snippet: snippetMatch ? readableText(snippetMatch[1]).slice(0, 1_000) : '',
+        snippet: snippet === null ? '' : readableText(snippet).slice(0, 1_000),
       });
     } catch {
       continue;

@@ -32,7 +32,7 @@ function isDnsLabel(label: string): boolean {
 
 /** A hostname entry, or null when the line is not a host. No paths, ports, or wildcards. */
 export function canonicalBlockHost(entry: unknown): string | null {
-  const raw = String(entry ?? '').trim().toLowerCase().replace(/\.+$/, '');
+  const raw = canonicalHostname(String(entry ?? '').trim());
   if (!raw || raw.includes('/') || raw.includes(':') || raw.includes('*') || raw.includes(' ')) return null;
   if (!/^[a-z0-9.-]+$/.test(raw)) return null;
   if (!raw.split('.').every(isDnsLabel)) return null;
