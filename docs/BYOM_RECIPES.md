@@ -8,7 +8,7 @@ such a folder. Flint's import dialog points here when it recognises one of these
 sources.
 
 Nothing below is a Flint-qualified recipe unless it says so. A converted model
-loading is not proof it answers correctly: run it in **Compare** or the
+loading is not proof it answers correctly: run it in the **Model Arena** or the
 endpoint self-test before relying on it. Registration and discovery are not
 inference proof ([spike evidence](./spikes/foundry-2.1.0-spike.md)).
 

@@ -22,23 +22,23 @@ typed SDK/sidecar boundary without owning another model manager.
 | You want… | Flint gives you… |
 |---|---|
 | **Privacy** | Inference stays on-device. Network bind defaults to loopback; non-loopback requires an explicit choice and confirmation. Listing/refreshing the model catalog contacts Microsoft's Foundry Local catalog over the network (the startup check can be turned off in Settings). Startup accelerator setup may separately download execution-provider components. |
-| **Full catalog, not a CLI subset** | The Foundry Local **CLI** is great for quick experiments, but it only surfaces **part** of what the runtime can run. Flint talks to the **official SDK**, so you get the broader model catalog (chat, vision, STT, acceleration variants) without writing and maintaining your own wrapper around the service. |
-| **Hardware you already paid for** | Hardware-aware recommendations and CPU / GPU / NPU variants through the SDK—not guesswork from CLI flags alone. |
-| **One local endpoint for many tools** | Start a service and point Continue, Cline, OpenAI SDKs, and other clients at `http://127.0.0.1:<port>/v1`. |
+| **The SDK catalog, not CLI scraping** | Flint reads the Foundry Local catalog through the **official SDK**: chat, vision, speech-to-text and embedding models with their acceleration variants, plus ONNX GenAI model folders you add yourself. You do not write or maintain a wrapper around the service. |
+| **Hardware you already paid for** | Hardware-aware recommendations and CPU / GPU variants through the SDK—not guesswork from CLI flags alone. NPU variants are listed when the runtime offers them; Flint has no recorded NPU testing. |
+| **One local endpoint for many tools** | Start a service and point OpenAI SDKs and other OpenAI-compatible clients at `http://127.0.0.1:<port>/v1`. **Integrations** has a recipe per client (Continue, Cline and others) and states what has and has not been verified against Flint. |
 | **More than a single chat tab** | Multi-model **pool**, **Model Arena** bake-offs, chat + STT, Monitor (resources, access log, audit). |
 | **Foundry-native, not a hack** | Built on `foundry-local-sdk` (catalog, download, load, inference, service)—not fragile CLI scraping. |
-| **A path to cloud later** | Same OpenAI-shaped surface as Azure AI Foundry — local first, cloud profiles planned. |
+| **Local first** | Inference stays local. Cloud endpoint profiles (for example Azure AI Foundry) are an unscheduled backlog item, not a shipped feature. |
 
 ### Flint vs Foundry Local CLI
 
 | | Foundry Local CLI | Flint |
 |---|---|---|
-| **Model surface** | Practical subset for common CLI flows | Broader **SDK catalog** + acceleration-specific variants |
+| **Model surface** | The CLI's model list | The **SDK catalog** with acceleration-specific variants, plus your own ONNX GenAI folders |
 | **Day-to-day UX** | Commands, scripts, your own glue | GUI for download/load/pool, chat, audio, arena runs, logs |
 | **External tools** | You stand up and wire the OpenAI-compatible service yourself | Start service, copy Integrations snippets, manage bind/port |
 | **Custom wrapper** | Often needed for a full app experience | **You don’t**—Flint *is* the maintained control plane on top of the SDK |
 
-Use the CLI when you want a terminal-first workflow. Use Flint when you want the full local model surface and a durable UI/endpoint without owning that wrapper.
+Use the CLI when you want a terminal-first workflow. Use Flint when you want a GUI and a durable local endpoint without owning that wrapper.
 
 **Built for:** developers and power users who want local models *and* IDE/agent tools on one endpoint; privacy-sensitive or offline-friendly workflows; people evaluating models before committing disk and VRAM.
 
@@ -48,7 +48,7 @@ Use the CLI when you want a terminal-first workflow. Use Flint when you want the
 
 ## What’s in the app
 
-- **Build** — Playground (Chat/Voice toggle), Model Arena Quick Compare (live streaming, Stop that halts further output per slot, served variant/provider/status), and an opt-in **Benchmark Preview** for repeatable multi-model runs with Stop/Resume
+- **Build** — Playground (Chat/Voice toggle), Model Arena (live streaming, Stop that halts further output per slot, served variant/provider/status), and an opt-in **Benchmark Preview** for repeatable multi-model runs with Stop/Resume
 - **Discover** — Models: catalog, search/filter, hardware-aware picks, download/load/unload, multi-model pool, update notifications per acceleration track
 - **Operate** — Monitor (pool, resource gauges, access/audit logs), Diagnostics (service start/stop, endpoint self-test, health ring), Integrations (copy-paste setup for OpenAI-compatible tools)
 - **Manage** — Settings (bind/port with Apply & restart, autostart, defaults, shortcuts (`?`)) and Help (first-run coaching, empty-state guidance, About strip)
@@ -61,7 +61,7 @@ No system Node install is required: release builds bundle their own Node 26 runt
 
 ## Status
 
-Pre-1.0: expect breaking changes. The published stable release is **[0.10.0](https://github.com/joelst/flint/releases/tag/v0.10.0)**. This tree is versioned **0.11.0**; its SDK/BYOM release remains subject to the qualification gates in [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md). [Installers and release notes](https://github.com/joelst/flint/releases).
+Pre-1.0: expect breaking changes. The published stable release is **[0.10.0](https://github.com/joelst/flint/releases/tag/v0.10.0)**. Newer versions in this repository are unreleased, and the SDK/BYOM release remains subject to the qualification gates in [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md). [Installers and release notes](https://github.com/joelst/flint/releases).
 
 - Windows installers carry a **public-trust Authenticode signature** issued through Azure Trusted Signing, so they validate against the Microsoft-managed root on any machine — no certificate to install and no "unknown publisher" prompt. Bundles ship the Foundry native cores and a pinned Node 26 runtime, verified in CI.
 - macOS builds are **unsigned** (no Apple Developer account) — install with the one-liner below, not the DMG, or Gatekeeper will call the app "damaged".
@@ -165,6 +165,7 @@ below retain an older Verified badge.
 | **Windows** (primary) or **macOS 14+ Apple silicon** | Intel Mac not supported until Foundry publishes `darwin-x64` native cores. macOS 14 is the floor because the bundled `libonnxruntime.dylib` is built with `minos 14.0`. |
 | **Node runtime (sidecar)** | **Release builds ship a bundled Node 26 binary** (Tauri externalBin) for the JS sidecar — PATH Node is not required when packaging is complete. Dev/fallback: Node 22+ on PATH. About shows `bundled` vs `PATH`. |
 | Foundry runtime | **Bundled** — you do not need a separate Foundry CLI for normal use |
+| **NVIDIA GPU acceleration** (optional, Windows x64) | CUDA needs a separate **CUDA 12 toolkit and cuDNN 9** install, which Flint does not bundle. Without it CUDA stays unregistered, CUDA variants cannot load, and CPU variants keep working. See the [CUDA prerequisite](./docs/USER_GUIDE.md#nvidia-cuda-prerequisite-windows-x64). |
 
 ### Developers (building from source)
 
@@ -192,7 +193,7 @@ below retain an older Verified badge.
 
 If the app cannot start the sidecar, install **Node.js 22+** LTS as a fallback or reinstall Flint.
 
-Client URL for tools is usually **`http://127.0.0.1:<port>/v1`** (loopback); tools running inside WSL2 in its default NAT mode cannot reach that address and need **Settings → Network → WSL clients**. The **bind address** in Settings controls what the service *listens* on and may differ (e.g. `0.0.0.0` for LAN). Use **Apply & restart** after changing bind/port.
+Client URL for tools is usually **`http://127.0.0.1:<port>/v1`** (loopback); tools running inside WSL2 in its default NAT mode cannot reach that address and need **Settings → Network → WSL clients**. The **bind address** in Settings controls what the service *listens* on and may differ (e.g. `0.0.0.0` for LAN). The endpoint has no authentication or API key, so with a non-loopback bind anyone who can reach the port can use your loaded models; keep it on `127.0.0.1` unless the network is trusted. Use **Apply & restart** after changing bind/port.
 
 ### Develop from source
 

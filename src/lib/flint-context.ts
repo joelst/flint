@@ -31,7 +31,7 @@ export const FLINT_FACT_SHEET = `[About Flint & Foundry Local — use when the u
 - OpenAI-compatible local HTTP API (chat completions, and audio/STT where models support it).
 - Tool/function calling: when a model supports it, the API can return tool_calls JSON; the *client* that calls the endpoint executes tools—not the runtime itself.
 - Designed for a path to Azure AI Foundry (same style of OpenAI-compatible surface), while keeping local privacy as the default.
-- Native logs/diagnostics live under the Foundry Local install (often ~/.foundry/logs); Flint surfaces app + access logs separately.
+- The native Foundry Local log is ~/.flint/logs/foundry_local_<date>.log (the separate Foundry CLI uses ~/.foundry/logs, which Flint does not use); Flint surfaces app + access logs separately.
 - Upstream: https://github.com/microsoft/Foundry-Local
 
 ## Flint (this app)

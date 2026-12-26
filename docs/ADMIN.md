@@ -10,16 +10,18 @@ Linux is not a release target.
 
 | What | Where |
 |---|---|
-| Flint sidecar access/audit log (metadata only — no request/response bodies) | `~/.flint/logs/` (rotated; 7 days) |
-| Foundry native runtime | `~/.foundry/logs` |
+| Flint sidecar access/audit log (metadata only — no request/response bodies) | `~/.flint/logs/sidecar-<date>.log` |
+| Foundry native runtime | `~/.flint/logs/foundry_local_<date>.log` |
 | In-app | Diagnostics → Copy All Diagnostics (includes the health ring) |
+
+The sidecar deletes `.log` and `.jsonl` files in `~/.flint/logs/` that are older than 7 days when it starts. The Foundry CLI keeps its own logs under `~/.foundry/logs`, which Flint does not use.
 
 ## Service lifecycle
 
 1. Start the local service from **Diagnostics**.
 2. The **client URL** is usually `http://127.0.0.1:<port>/v1`. Copy it from Diagnostics or About.
 3. **Bind address** (Settings → Network) is where the gateway listens. Apply & restart after changes.
-4. Non-loopback bind exposes the service on the network and asks for confirmation.
+4. Non-loopback bind exposes the service on the network and asks for confirmation. The endpoint has no authentication or API key, so anyone who can reach the port can use the loaded models. A remote caller cannot make Flint load a downloaded model; only callers connecting from a loopback address can.
 5. WSL2 NAT cannot reach host `127.0.0.1`. Settings → Network → WSL clients can enable mirrored networking.
 
 Stop / Stop & Unload withdraws the endpoint. A Stop acknowledgement is not proof the native listener has gone quiet. **Stop service** withdraws HTTP availability only; **Stop & Unload** additionally fences new work and unloads models once admitted work and eviction finish.
@@ -115,6 +117,10 @@ cache repair. If the catalog snapshot is unconfirmed, repair is deferred without
 removing provider caches. After a confirmed snapshot, provider repair can proceed,
 but Flint must restart before newly available variants enter the model catalog.
 
+### CUDA 12 runtime on Windows x64
+
+CUDA needs a CUDA 12 toolkit and cuDNN 9 installed on the machine; neither is in the installer or in Foundry Local's CUDA provider download. To roll it out, install both with your own tooling and put the cuDNN 9 DLLs in the CUDA 12 `bin` directory. Flint searches `%CUDA_PATH%`, `%CUDA_PATH_V12_*%`, then `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.*`, as set out in the [user guide](./USER_GUIDE.md#nvidia-cuda-prerequisite-windows-x64). Without it the startup status and the app log name `CUDAExecutionProvider` with the reason `CUDA 12 runtime directory was not found`, and CPU variants keep working. Restart Flint after installing.
+
 ### Troubleshoot Windows accelerator downloads
 
 When Foundry logged why CUDA or WebGPU did not register, Flint's status names
@@ -148,14 +154,15 @@ release rather than disabling ASR.
 
 Removing the app does not delete:
 
-- `~/.flint/` (conversations, logs, settings)
-- Foundry model cache under `~/.foundry/` (multi-GB)
+- `~/.flint/`: `cache/models` (downloaded and imported models, multi-GB), `ep/` (execution-provider caches), and `logs/`
+- The app's WebView storage, which holds conversations, Arena and benchmark history, custom personas, and settings. On Windows it is `%LOCALAPPDATA%\com.flint.flint`
+- `~/.foundry/`, if the Foundry CLI created it; Flint does not use it
 
 Delete those directories only if you intend to drop local models and chat history.
 
 ## Updater
 
-The in-app updater follows GitHub `releases/latest`. **Prereleases are skipped** and must be installed by hand. The current published stable release is **0.10.0**; the tree's **0.11.0** version is not a published release. **1.0.0** is a later stable after the qualification gates are complete.
+The in-app updater follows GitHub `releases/latest`. **Prereleases are skipped** and must be installed by hand. The current published stable release is **0.10.0**; any newer version in the tree is not a published release. **1.0.0** is a later stable after the qualification gates are complete.
 
 Checking for updates is always manual (**Settings → About → Check**); Flint does not poll for updates automatically and shows no update-available banner elsewhere in the app. When an update is available, About offers two paths: **Install** it in place (visible download progress, then **Restart to update** or **Later**), or **View release** to open the GitHub release page and download/install it yourself.
 
@@ -182,12 +189,14 @@ npm run smoke:runtime
 
 The app starts, waits until the sidecar is ready, then exits 0. It does not download a model. CI runs this on Windows only.
 
-## Embeddings (0.9.0 path)
+## Embeddings
 
-`POST /v1/embeddings` is proxied and autoloaded like chat. Import an onnxruntime-genai
-**embedding** ONNX folder via Models → Add model folder (no chat template). There is
-no Flint-tested embedding recipe yet — do not treat Continue's indexer
-as verified until that recipe exists. Diagnostics → Test local endpoint **blocks**
+`POST /v1/embeddings` is proxied and autoloaded like chat. Use an embedding model from the Foundry
+catalog (it lists `qwen3-embedding` builds; download one in Models) or import an onnxruntime-genai
+**embedding** ONNX folder via Models → Add model folder (no chat template). Flint has replayed one
+embedding recipe, Qwen3 Embedding 0.6B, with Continue 2.0.0 indexing on SDK 2.4.x
+([evidence](./spikes/qwen3-embedding-olive-recipe.md)); it has not been re-run on SDK 2.5.0, so do
+not treat Continue's indexer as verified on this runtime. Diagnostics → Test local endpoint **blocks**
 the embeddings check when no embedding model is in the local cache (`GET /v1/models`).
 
 Full RAG (local file index, retrieval chips) is not in this release.
