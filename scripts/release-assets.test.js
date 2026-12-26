@@ -642,11 +642,13 @@ describe('version precedence', () => {
 
 describe('release verification command', () => {
   it('parses the flags the workflow passes', () => {
-    expect(parseArguments(['--tag', 'v0.12.0-1', '--channel', 'evaluation', '--repo', 'a/b', '--windows-bundles', 'nsis', '--previous-tag', 'v0.10.0', '--commit', 'abc', '--published', '--dir', 'x', '--offline', '--config-root', 'built']))
+    expect(parseArguments(['--tag', 'v0.12.0-1', '--channel', 'evaluation', '--repo', 'a/b', '--windows-bundles', 'nsis', '--previous-tag', 'v0.10.0', '--commit', 'abc', '--published', '--dir', 'x', '--config-root', 'built']))
       .toMatchObject({
         tag: 'v0.12.0-1', version: '0.12.0-1', channel: 'evaluation', repo: 'a/b', windowsBundles: ['nsis'],
-        previousTag: 'v0.10.0', commit: 'abc', published: true, dir: 'x', offline: true, configRoot: 'built',
+        previousTag: 'v0.10.0', commit: 'abc', published: true, dir: 'x', offline: false, configRoot: 'built',
       });
+    expect(parseArguments(['--tag', 'v1.0.0', '--dir', 'x', '--offline', '--previous-tag', 'v0.10.0', '--config-root', 'built']))
+      .toMatchObject({ dir: 'x', offline: true, previousTag: 'v0.10.0', configRoot: 'built', published: false });
     expect(parseArguments(['--tag', 'v1.0.0'])).toMatchObject({ channel: 'stable', published: false, windowsBundles: ['msi', 'nsis'] });
   });
 
@@ -655,6 +657,8 @@ describe('release verification command', () => {
     [['--tag', '1.0.0'], '--tag must look like'],
     [['--tag', 'v1.0.0', '--previous-tag', 'main'], '--previous-tag must look like'],
     [['--tag', 'v1.0.0', '--offline'], '--offline requires --dir'],
+    [['--tag', 'v1.0.0', '--dir', 'x', '--offline', '--commit', 'abc'], '--offline cannot check --commit or --published'],
+    [['--tag', 'v1.0.0', '--published', '--offline', '--dir', 'x'], '--offline cannot check --commit or --published'],
     [['--tag', 'v1.0.0', '--windows-bundles', 'msi,zip'], '--windows-bundles must list'],
     [['--tag', 'v1.0.0', '--repo'], '--repo requires a value'],
     [['--tag', 'v1.0.0', '--config-root'], '--config-root requires a value'],
@@ -881,6 +885,39 @@ describe('release verification command', () => {
       it('passes when the key is unchanged and the version is newer', () => {
         const release = buildRelease();
         expect(run(release, previous(release.signer.pubkey)).failures).toEqual([]);
+      });
+
+      // The updater checks the key id and the Ed25519 key; the untrusted comment in front of them is neither.
+      const keyFile = (comment, keyId, key) => wrap(`untrusted comment: ${comment}\n${Buffer.concat([Buffer.from('Ed'), keyId, key]).toString('base64')}\n`);
+
+      it('passes when only the untrusted comment of the key differs', () => {
+        const release = buildRelease();
+        const { keyId, key } = parsePublicKey(release.signer.pubkey);
+        const recommented = keyFile('a different comment', keyId, key);
+        expect(recommented).not.toBe(release.signer.pubkey);
+        expect(run(release, previous(recommented)).failures).toEqual([]);
+      });
+
+      it('fails when the key id or the key bytes differ behind the same comment', () => {
+        const release = buildRelease();
+        const { keyId, key } = parsePublicKey(release.signer.pubkey);
+        const comment = `minisign public key: ${formatKeyId(keyId)}`;
+        const otherId = Buffer.from(keyId);
+        otherId[0] ^= 1;
+        const otherKey = Buffer.from(key);
+        otherKey[0] ^= 1;
+        for (const pubkey of [keyFile(comment, otherId, key), keyFile(comment, keyId, otherKey)]) {
+          expect(run(release, previous(pubkey)).failures).toEqual([
+            'updater key differs from v1.0.0; apps installed from it cannot verify this release',
+          ]);
+        }
+      });
+
+      it('fails when the previous key is not a key at all', () => {
+        const release = buildRelease();
+        expect(run(release, previous(wrap('not a key'))).failures).toEqual([
+          'updater key differs from v1.0.0; apps installed from it cannot verify this release',
+        ]);
       });
 
       it('fails when the key changed', () => {

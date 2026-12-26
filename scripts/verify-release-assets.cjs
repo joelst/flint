@@ -12,7 +12,8 @@
  * Without --published the release must still be a draft; --commit is compared with its target commit and,
  * when the tag already exists, with the commit the tag points at, because publishing keeps an existing tag.
  * With --published, --commit is compared with the commit the tag points at. With --offline the release is
- * the directory given by --dir (no GitHub access, no upload digests); a symlink, FIFO or directory in it is reported
+ * the directory given by --dir (no GitHub access, no upload digests, and so no --commit or --published, which are
+ * refused rather than ignored); a symlink, FIFO or directory in it is reported
  * without being read, and one under the name of a release file is refused before a download. A download replaces an
  * existing regular file by name, so a hard link to it keeps its content. GitHub access uses the `gh` CLI, so GH_TOKEN
  * needs write access to see draft releases.
@@ -56,6 +57,10 @@ function parseArguments(argv) {
   if (!options.tag || !TAG_PATTERN.test(options.tag)) throw new Error('--tag must look like v1.2.3 or v1.2.3-1');
   if (options.previousTag && !TAG_PATTERN.test(options.previousTag)) throw new Error('--previous-tag must look like v1.2.3');
   if (options.offline && !options.dir) throw new Error('--offline requires --dir');
+  // Both read the GitHub release, which an offline run never opens, so accepting them would pass without checking.
+  if (options.offline && (options.commit || options.published)) {
+    throw new Error('--offline cannot check --commit or --published; both read the GitHub release');
+  }
   if (!options.windowsBundles.every((bundle) => bundle === 'msi' || bundle === 'nsis')) {
     throw new Error('--windows-bundles must list msi and/or nsis');
   }
@@ -128,6 +133,17 @@ function resolveTagCommit(repo, tag, run = gh) {
 
 const githubAccess = { findRelease, downloadAsset, resolveTagCommit };
 
+// The updater matches a signature's key id and verifies with the Ed25519 key. The untrusted comment in front of them
+// is neither, so two key files that differ only there are one key. A key that does not parse is not the current one.
+function isSameUpdaterKey(previousPubkey, publicKey) {
+  try {
+    const previous = assets.parsePublicKey(previousPubkey);
+    return previous.keyId.equals(publicKey.keyId) && previous.key.equals(publicKey.key);
+  } catch {
+    return false;
+  }
+}
+
 function verifyRelease(options, log = console, { configRoot = options.configRoot || root, readPreviousConfig = readTaggedConfig, github = githubAccess } = {}) {
   const results = [];
   const pass = (message) => { log.log(`✓ ${message}`); };
@@ -159,7 +175,7 @@ function verifyRelease(options, log = console, { configRoot = options.configRoot
   if (options.previousTag) {
     try {
       const previous = readTauriConfig(readPreviousConfig(options.previousTag, configRoot));
-      if (previous.pubkey === configuration.pubkey) pass(`updater key unchanged since ${options.previousTag}, so installed apps can verify this update`);
+      if (isSameUpdaterKey(previous.pubkey, publicKey)) pass(`updater key unchanged since ${options.previousTag}, so installed apps can verify this update`);
       else fail(`updater key differs from ${options.previousTag}; apps installed from it cannot verify this release`);
       if (options.channel === 'stable') {
         if (assets.compareVersions(normalized, options.previousTag.slice(1)) > 0) pass(`${normalized} is newer than ${options.previousTag}`);
