@@ -50,7 +50,8 @@ pins, and corrections found by that evidence; sequencing lives in
 ### Current stable → SDK/BYOM release
 
 **0.10.0** is the current published stable release. The tree is versioned
-**0.11.0**, but that version has not been published. The next SDK/BYOM
+**0.12.0**, but that version has not been published; 0.11.0 was never
+published and its changes ship in 0.12.0. The next SDK/BYOM
 release targets SDK **2.5.0**, inclusive of the 2.1.0 through 2.5.0
 behavior Flint already uses, and its real-BYOM qualification gates are tracked in
 [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md). The existing model paths,

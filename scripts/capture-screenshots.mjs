@@ -6,14 +6,14 @@
 //   Tauri's WebView2 is Chromium-based and speaks CDP natively once launched
 //   with a remote debugging port. Set VITE_FLINT_BUILD_VERSION so Help and
 //   Settings show the next release instead of package.json.
-//     1. $env:VITE_FLINT_BUILD_VERSION = "0.11.0"
+//     1. $env:VITE_FLINT_BUILD_VERSION = "0.12.0"
 //        $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
 //        npm run tauri dev   (from a Developer PowerShell for Visual Studio)
 //     2. node scripts/capture-screenshots.mjs
 //
 // macOS (implemented, verified):
 //   Tauri uses WKWebView rather than CDP. Launch
-//   `VITE_FLINT_BUILD_VERSION=0.11.0 npm run tauri dev`, then run this script.
+//   `VITE_FLINT_BUILD_VERSION=0.12.0 npm run tauri dev`, then run this script.
 //   It uses macOS Accessibility controls plus CoreGraphics and captures each
 //   native app window with `screencapture`.
 //
