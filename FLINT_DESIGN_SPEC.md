@@ -198,7 +198,7 @@ Azure connections and other future feature work are tracked in
   still exist but are deprecated and scheduled for removal at the end of 2026; the
   Session API migration is separate from this pin. A CLI or core update can silently
   break cache, gateway, or BYOM assumptions with no Flint change; see
-  [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md) for the 0.11.0 pin and the startup
+  [docs/PRODUCT_PLAN.md](./docs/PRODUCT_PLAN.md) for the 0.12.0 pin and the startup
   version-check that guards against a mismatch.
 
 ## 11. Security & Privacy (expanded)

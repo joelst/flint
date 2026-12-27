@@ -97,7 +97,7 @@ For a target-specific temporary-version build, pass the same version to the
 strict verifier:
 
 ```powershell
-npm run verify:bundle -- --target x86_64-pc-windows-msvc --require-build --version 0.11.0
+npm run verify:bundle -- --target x86_64-pc-windows-msvc --require-build --version 0.12.0
 ```
 
 Without `--version`, the verifier checks the tracked `package.json` version.
@@ -197,7 +197,7 @@ config is removed after the build, and `package.json`, `src-tauri/tauri.conf.jso
 `src-tauri/Cargo.toml` remain unchanged:
 
 ```bash
-npm run tauri:build:local:version -- 0.11.0
+npm run tauri:build:local:version -- 0.12.0
 ```
 
 Forward additional Tauri build options after the version, for example
@@ -276,18 +276,18 @@ To refresh them:
 
 1. Launch the dev build with the version the screenshots should show. Help and
    Settings render `VITE_FLINT_BUILD_VERSION` when it is set, and otherwise
-   `package.json`. Set it to the next release (currently `0.11.0`) in the same
+   `package.json`. Set it to the next release (currently `0.12.0`) in the same
    terminal that starts the dev build, before Vite starts. That does not change
    `package.json`, `src-tauri/tauri.conf.json`, or `src-tauri/Cargo.toml`.
    On Windows, from a Developer PowerShell for Visual Studio, also enable
    WebView2's remote debugging port so its content can be driven over the
    Chrome DevTools Protocol (CDP):
    ```powershell
-   $env:VITE_FLINT_BUILD_VERSION = "0.11.0"
+   $env:VITE_FLINT_BUILD_VERSION = "0.12.0"
    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9222"
    npm run tauri dev
    ```
-   On macOS, run `VITE_FLINT_BUILD_VERSION=0.11.0 npm run tauri dev`. The terminal
+   On macOS, run `VITE_FLINT_BUILD_VERSION=0.12.0 npm run tauri dev`. The terminal
    that invokes the capture script needs Accessibility and Screen Recording
    permission.
 2. Once the window is visible and connected, in another terminal run:

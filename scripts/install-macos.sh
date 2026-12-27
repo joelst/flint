@@ -16,8 +16,8 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash -s -- --version v0.11.0
-#   FLINT_VERSION=v0.11.0 bash install-macos.sh
+#   curl -fsSL https://raw.githubusercontent.com/joelst/flint/main/scripts/install-macos.sh | bash -s -- --version v0.10.0
+#   FLINT_VERSION=v0.10.0 bash install-macos.sh
 #
 # Environment:
 #   FLINT_VERSION      Release tag to install instead of the latest stable release

@@ -1,7 +1,7 @@
 # Flint reliability execution plan
 
 **Status:** **0.10.0** is the current published stable release. The tree is
-versioned **0.11.0**, with SDK 2.5.0 / real-BYOM qualification below. The external
+versioned **0.12.0**, with SDK 2.5.0 / real-BYOM qualification below. The external
 Llama 3.2 3B ONNX GenAI model has passed CPU registration, IPC chat, and
 buffered/streaming gateway chat on SDK 2.4.0, both as a metadata-free copy and
 as a metadata-bearing link, with unchanged source hashes and confirmed shutdown.
@@ -1038,7 +1038,7 @@ Rubber-duck: this is not a security product. The boundary already exists; 1.0 re
 - Prune unused grants: opener plugin (renderer never imported it); `$RESOURCE` read scope (sidecar paths are native `trusted_runtime_paths`); redundant `core:tray:default` / `core:menu:default` (already in `core:default`). Keep `$RESOURCE` write deny. Comment each survivor.
 - Dedicated `src/lib/security-boundary.test.ts` that fails CI if opener/spawn/kill return, `$RESOURCE` reads return, shell execute is more than `node -v`, IPC allowlists drift, or BYOM `isInsideRoot` accepts a traversal.
 - Cache `runtime/foundry-native-cache` in CI only; the release workflow restores no caches. CI runs `npm run ci:deps` (extract packages, restore cache, `npm rebuild`) so the SDK `skipIfPresent` installer sees the cores. There is no root `preinstall` restore; that hook cannot run before the SDK installer.
-- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; the tree's `0.11.0` version is not yet a published release.
+- Sidecar `init` warns (does not fail) when the loaded SDK or core version differs from the pin. The next SDK/BYOM release targets `2.5.0`; the tree's `0.12.0` version is not yet a published release (0.11.0 was never published).
 
 ### Wave 2 — Native lifecycle and conversation integrity
 
