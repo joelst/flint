@@ -1,5 +1,26 @@
 # Flint Changelog
 
+## 0.12.0
+
+### Minor Changes
+
+- 7bc21da: Pin Foundry Local SDK and core to 2.5.0, with experimental ranking and decision models (Try it, `/v1/rank`, `/v1/systemone`), BYOM conversion guidance, Playground copy-as-code and more integration recipes. The gateway now forwards only `/status` and `/v1/**`.
+
+### Patch Changes
+
+- 7bc21da: Allow Try it to select cached ranking and decision model variants.
+- 7bc21da: Bound ranking and decision request handling across queue waits and malformed input.
+- c7361df: Document that Windows x64 CUDA acceleration needs a separate CUDA 12 toolkit and cuDNN 9 install, because Foundry Local's CUDA provider no longer bundles them; without them CUDA stays unregistered and CPU variants keep working.
+  Docs also state that the endpoint has no authentication and correct the log, cache and uninstall locations.
+- 7bc21da: Bound non-generative request validation work and speed up endpoint self-tests.
+  Label unrun integration examples accurately.
+- b46ef6c: The macOS install script now installs the latest stable release unless you name a tag, and refuses to install a download whose SHA-256 differs from the digest GitHub publishes.
+- 7bc21da: Update the bundled Node runtime to 26.15.1.
+- 286541b: Show the sidecar's own error when it fails to start instead of reporting a missing Node.js runtime.
+  Stop describing the Node.js 22 PATH fallback as the bundled version in start errors and on the About page.
+- 7bc21da: Protect Try it during pool tests and clarify copied request limitations.
+- f68e055: A hostile web page or search results page can no longer stall web retrieval.
+
 ## 0.11.0
 
 ### Minor Changes
